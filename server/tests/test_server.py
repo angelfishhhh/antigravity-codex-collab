@@ -97,6 +97,42 @@ class CodexMcpServerTests(unittest.TestCase):
         m2, eff2, spd2, sb2 = srv._resolve_exec_options("other", "low", "standard", "workspace-write")
         self.assertEqual((m2, eff2, spd2, sb2), ("other", "low", "standard", "workspace-write"))
 
+    def test_window_label_and_rate_limit_normalization(self) -> None:
+        self.assertEqual(srv._format_window_label(300), "5 小时限额")
+        self.assertEqual(srv._format_window_label(1440), "24 小时限额")
+        self.assertEqual(srv._format_window_label(10080), "7 天限额（每周）")
+        self.assertEqual(srv._format_window_label(45), "45 分钟限额")
+        self.assertEqual(srv._format_window_label(None), "限额窗口")
+
+        # Pro / ProLite: 仅返回 7 天限额，无 5 小时窗口
+        pro_norm = srv._normalize_rate_limit_snapshot(
+            {
+                "limitId": "codex",
+                "planType": "prolite",
+                "primary": {"usedPercent": 57, "windowDurationMins": 10080, "resetsAt": 1796907916},
+                "secondary": None,
+                "credits": {"hasCredits": False, "unlimited": False, "balance": "0"},
+            }
+        )
+        self.assertEqual(pro_norm["plan_type"], "prolite")
+        self.assertEqual(len(pro_norm["windows"]), 1)
+        self.assertEqual(pro_norm["windows"][0]["label"], "7 天限额（每周）")
+        self.assertEqual(pro_norm["windows"][0]["used_percent"], 57)
+        self.assertEqual(pro_norm["windows"][0]["remaining_percent"], 43)
+
+        # Plus: 动态返回 5 小时 + 7 天双窗口
+        plus_norm = srv._normalize_rate_limit_snapshot(
+            {
+                "limitId": "codex",
+                "planType": "plus",
+                "primary": {"usedPercent": 24, "windowDurationMins": 300, "resetsAt": 1796900000},
+                "secondary": {"usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 1796999999},
+            }
+        )
+        self.assertEqual(len(plus_norm["windows"]), 2)
+        self.assertEqual(plus_norm["windows"][0]["label"], "5 小时限额")
+        self.assertEqual(plus_norm["windows"][1]["label"], "7 天限额（每周）")
+
     def test_mcp_tool_and_resource_registration(self) -> None:
         async def _verify() -> None:
             tools = {t.name: t for t in await srv.mcp.list_tools()}
@@ -110,11 +146,13 @@ class CodexMcpServerTests(unittest.TestCase):
                 "app_update_settings",
                 "app_get_diff",
                 "app_cancel_job",
+                "app_get_account_usage",
             }
             self.assertEqual(set(tools.keys()), expected)
             self.assertIn("com.google.antigravity/ui", tools["open_codex_console"].meta or {})
             self.assertNotIn("com.google.antigravity/ui", tools["start_codex_task"].meta or {})
             self.assertEqual((tools["app_get_dashboard"].meta or {}).get("ui", {}).get("visibility"), ["app"])
+            self.assertEqual((tools["app_get_account_usage"].meta or {}).get("ui", {}).get("visibility"), ["app"])
 
             resources = await srv.mcp.list_resources()
             self.assertEqual(len(resources), 1)

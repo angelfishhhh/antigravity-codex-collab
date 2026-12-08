@@ -293,8 +293,8 @@ def _kill_process_tree(pid: int | None) -> None:
     if os.name == "nt":
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(pid)],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         )
     else:
         try:
@@ -844,10 +844,294 @@ async def app_get_diff(working_dir: str, base_commit: str = "") -> CallToolResul
     return _make_panel_result("ok", {"ok": code == 0, "diff": diff_text})
 
 
+def _format_window_label(duration_mins: int | None) -> str:
+    """根据后端真实返回的 windowDurationMins 动态生成中文窗口标签（不写死订阅规则）。"""
+    if not duration_mins or duration_mins <= 0:
+        return "限额窗口"
+    if duration_mins < 60:
+        return f"{duration_mins} 分钟限额"
+    if duration_mins % 1440 == 0:
+        days = duration_mins // 1440
+        if days == 7:
+            return "7 天限额（每周）"
+        if days == 1:
+            return "24 小时限额"
+        return f"{days} 天限额"
+    if duration_mins % 60 == 0:
+        return f"{duration_mins // 60} 小时限额"
+    hours = round(duration_mins / 60, 1)
+    return f"{hours} 小时限额"
+
+
+def _normalize_rate_limit_snapshot(
+    snap: dict[str, Any],
+    fallback_id: str = "codex",
+) -> dict[str, Any]:
+    """将 Codex app-server 返回的 RateLimitSnapshot 归一化为前端可直接渲染的动态结构。"""
+    windows: list[dict[str, Any]] = []
+    for slot in ("primary", "secondary"):
+        raw_win = snap.get(slot)
+        if not isinstance(raw_win, dict):
+            continue
+        used = int(raw_win.get("usedPercent") or 0)
+        used = max(0, min(100, used))
+        dur = raw_win.get("windowDurationMins")
+        dur_int = int(dur) if isinstance(dur, (int, float)) else None
+        resets_at = raw_win.get("resetsAt")
+        resets_int = int(resets_at) if isinstance(resets_at, (int, float)) else None
+        windows.append(
+            {
+                "slot": slot,
+                "label": _format_window_label(dur_int),
+                "window_duration_mins": dur_int,
+                "used_percent": used,
+                "remaining_percent": max(0, 100 - used),
+                "resets_at": resets_int,
+            }
+        )
+
+    raw_credits = snap.get("credits")
+    credits = (
+        {
+            "has_credits": bool(raw_credits.get("hasCredits")),
+            "unlimited": bool(raw_credits.get("unlimited")),
+            "balance": str(raw_credits.get("balance") or "0"),
+        }
+        if isinstance(raw_credits, dict)
+        else None
+    )
+
+    raw_ind = snap.get("individualLimit")
+    individual_limit = (
+        {
+            "used": str(raw_ind.get("used") or ""),
+            "limit": str(raw_ind.get("limit") or ""),
+            "remaining_percent": int(raw_ind.get("remainingPercent") or 0),
+            "resets_at": int(raw_ind.get("resetsAt") or 0),
+        }
+        if isinstance(raw_ind, dict)
+        else None
+    )
+
+    return {
+        "limit_id": str(snap.get("limitId") or fallback_id),
+        "limit_name": str(snap.get("limitName") or ""),
+        "normal_model_slug": str(snap.get("normalModelSlug") or ""),
+        "plan_type": str(snap.get("planType") or ""),
+        "windows": windows,
+        "credits": credits,
+        "individual_limit": individual_limit,
+        "spend_control_reached": snap.get("spendControlReached"),
+        "rate_limit_reached_type": snap.get("rateLimitReachedType"),
+    }
+
+
+async def _fetch_codex_account_usage(timeout_sec: float = 15.0) -> dict[str, Any]:
+    """通过本地 `codex app-server --stdio` 实时向关联的 GPT 账号查询订阅、限额窗口与 Token 统计。"""
+    codex_bin = _find_codex_bin()
+    if not codex_bin:
+        return {
+            "ok": False,
+            "error": "未检测到本地 codex 命令，请先安装并执行 codex login。",
+            "fetched_at": round(time.time(), 1),
+        }
+
+    if os.name == "nt" and codex_bin.lower().endswith((".cmd", ".bat")):
+        cmd = ["cmd.exe", "/d", "/s", "/c", codex_bin, "app-server", "--stdio"]
+    else:
+        cmd = [codex_bin, "app-server", "--stdio"]
+
+    proc: asyncio.subprocess.Process | None = None
+    stderr_lines: list[str] = []
+    stderr_task: asyncio.Task[Any] | None = None
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        assert proc.stdin and proc.stdout and proc.stderr
+
+        async def _drain_stderr() -> None:
+            assert proc and proc.stderr
+            while True:
+                raw = await proc.stderr.readline()
+                if not raw:
+                    break
+                stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip())
+                if len(stderr_lines) > 20:
+                    del stderr_lines[:-20]
+
+        stderr_task = asyncio.create_task(_drain_stderr())
+
+        async def _send(payload: dict[str, Any]) -> None:
+            assert proc and proc.stdin
+            proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+
+        async def _recv_id(target_id: int, step_timeout: float) -> dict[str, Any]:
+            assert proc and proc.stdout
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + step_timeout
+            while True:
+                rem = max(0.1, deadline - loop.time())
+                raw = await asyncio.wait_for(proc.stdout.readline(), timeout=rem)
+                if not raw:
+                    raise RuntimeError("codex app-server 提前退出")
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line.startswith("{"):
+                    continue
+                msg = json.loads(line)
+                if msg.get("id") == target_id:
+                    return msg
+
+        await _send(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "clientInfo": {"name": "codex-collab", "title": "Codex Collab", "version": "2.0.0"},
+                    "capabilities": {"experimentalApi": True},
+                },
+            }
+        )
+        init_res = await _recv_id(1, min(8.0, timeout_sec))
+        if init_res.get("error"):
+            return {
+                "ok": False,
+                "error": f"app-server 初始化失败: {init_res['error']}",
+                "fetched_at": round(time.time(), 1),
+            }
+
+        await _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+
+        await _send({"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": {"refreshToken": False}})
+        acc_res = await _recv_id(2, min(8.0, timeout_sec))
+        acc_result = acc_res.get("result") if isinstance(acc_res.get("result"), dict) else {}
+        raw_acc = acc_result.get("account") if isinstance(acc_result.get("account"), dict) else None
+
+        account_info = (
+            {
+                "type": str(raw_acc.get("type") or "unknown"),
+                "email": str(raw_acc.get("email") or ""),
+                "plan_type": str(raw_acc.get("planType") or ""),
+                "workspace_name": str(raw_acc.get("workspaceName") or ""),
+            }
+            if raw_acc
+            else None
+        )
+
+        # 读取实时限额窗口（仅 ChatGPT / 已登录账号可用）
+        buckets: list[dict[str, Any]] = []
+        ordinary_allowed: bool | None = None
+        reset_credits_count = 0
+        rate_limit_error = ""
+
+        await _send({"jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {}})
+        rl_res = await _recv_id(3, timeout_sec)
+        if rl_res.get("error"):
+            err_obj = rl_res["error"]
+            rate_limit_error = (
+                str(err_obj.get("message") or err_obj) if isinstance(err_obj, dict) else str(err_obj)
+            )
+        elif isinstance(rl_res.get("result"), dict):
+            rl_result = rl_res["result"]
+            ordinary_allowed = rl_result.get("ordinaryUsageAllowed")
+            rc = rl_result.get("rateLimitResetCredits")
+            if isinstance(rc, dict):
+                reset_credits_count = int(rc.get("availableCount") or 0)
+
+            by_id = rl_result.get("rateLimitsByLimitId")
+            if isinstance(by_id, dict) and by_id:
+                for lid, snap in by_id.items():
+                    if isinstance(snap, dict):
+                        buckets.append(_normalize_rate_limit_snapshot(snap, fallback_id=str(lid)))
+            elif isinstance(rl_result.get("rateLimits"), dict):
+                buckets.append(_normalize_rate_limit_snapshot(rl_result["rateLimits"]))
+
+            # 补齐 plan_type（若 account/read 未带或需要同步）
+            if account_info and not account_info["plan_type"] and buckets and buckets[0]["plan_type"]:
+                account_info["plan_type"] = buckets[0]["plan_type"]
+
+        # 读取账号 Token 统计（可选，失败不影响限额展示）
+        token_summary: dict[str, Any] | None = None
+        daily_usage: list[dict[str, Any]] = []
+        try:
+            await _send({"jsonrpc": "2.0", "id": 4, "method": "account/usage/read", "params": {}})
+            usage_res = await _recv_id(4, min(10.0, timeout_sec))
+            if isinstance(usage_res.get("result"), dict):
+                u_res = usage_res["result"]
+                if isinstance(u_res.get("summary"), dict):
+                    s = u_res["summary"]
+                    token_summary = {
+                        "lifetime_tokens": s.get("lifetimeTokens"),
+                        "peak_daily_tokens": s.get("peakDailyTokens"),
+                        "current_streak_days": s.get("currentStreakDays"),
+                        "longest_streak_days": s.get("longestStreakDays"),
+                    }
+                raw_daily = u_res.get("dailyUsageBuckets")
+                if isinstance(raw_daily, list):
+                    daily_usage = [
+                        {
+                            "date": str(d.get("startDate") or ""),
+                            "tokens": int(d.get("tokens") or 0),
+                        }
+                        for d in raw_daily[-14:]
+                        if isinstance(d, dict) and d.get("startDate")
+                    ]
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "fetched_at": round(time.time(), 1),
+            "account": account_info,
+            "ordinary_usage_allowed": ordinary_allowed,
+            "buckets": buckets,
+            "reset_credits_available": reset_credits_count,
+            "rate_limit_error": rate_limit_error,
+            "token_summary": token_summary,
+            "daily_usage": daily_usage,
+        }
+    except asyncio.TimeoutError:
+        return {
+            "ok": False,
+            "error": "查询 GPT 账号用量超时，请检查网络连接或代理配置后重试。",
+            "fetched_at": round(time.time(), 1),
+        }
+    except Exception as exc:
+        detail = f" ({stderr_lines[-1]})" if stderr_lines else ""
+        return {
+            "ok": False,
+            "error": f"查询账号用量失败: {exc}{detail}",
+            "fetched_at": round(time.time(), 1),
+        }
+    finally:
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            _kill_process_tree(proc.pid)
+        if stderr_task is not None:
+            stderr_task.cancel()
+
+
 @mcp.tool(name="app_cancel_job", meta=APP_ONLY_META)
 async def app_cancel_job(job_id: str) -> CallToolResult:
     msg = await cancel_codex_task(job_id)
     return _make_panel_result(msg, _build_dashboard_payload(job_id=job_id))
+
+
+@mcp.tool(name="app_get_account_usage", meta=APP_ONLY_META)
+async def app_get_account_usage() -> CallToolResult:
+    """动态查询本机已登录 Codex（ChatGPT）账号的实时订阅限额窗口与 Token 用量统计。"""
+    payload = await _fetch_codex_account_usage()
+    return _make_panel_result("ok" if payload.get("ok") else "error", payload)
 
 
 # ==================== MCP App UI 资源 ====================

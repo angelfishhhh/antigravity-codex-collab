@@ -10,6 +10,9 @@ import {
   EventKind,
   StreamEvent,
   esc,
+  formatCompactTokens,
+  formatPlanLabel,
+  formatResetTime,
   gitStatusClass,
   renderDiffHtml,
   renderEventFeed,
@@ -66,13 +69,66 @@ interface DashboardState {
   codex_bin: string;
 }
 
-const EFFORT_LABELS: Record<string, string> = {
-  low: 'low · 轻量快速',
-  medium: 'medium · 均衡推荐',
-  high: 'high · 深度推理',
-  xhigh: 'xhigh · 超深度推理',
-  max: 'max · 最高深度',
-  ultra: 'ultra · 极限自动委派',
+interface UsageWindow {
+  slot: string;
+  label: string;
+  window_duration_mins: number | null;
+  used_percent: number;
+  remaining_percent: number;
+  resets_at: number | null;
+}
+
+interface UsageBucket {
+  limit_id: string;
+  limit_name: string;
+  normal_model_slug: string;
+  plan_type: string;
+  windows: UsageWindow[];
+  credits: { has_credits: boolean; unlimited: boolean; balance: string } | null;
+  individual_limit: { used: string; limit: string; remaining_percent: number; resets_at: number } | null;
+  spend_control_reached: boolean | null;
+  rate_limit_reached_type: string | null;
+}
+
+interface AccountUsageState {
+  ok: boolean;
+  fetched_at: number;
+  error?: string;
+  account?: {
+    type: string;
+    email: string;
+    plan_type: string;
+    workspace_name: string;
+  } | null;
+  ordinary_usage_allowed?: boolean | null;
+  buckets?: UsageBucket[];
+  reset_credits_available?: number;
+  rate_limit_error?: string;
+  token_summary?: {
+    lifetime_tokens: number | null;
+    peak_daily_tokens: number | null;
+    current_streak_days: number | null;
+    longest_streak_days: number | null;
+  } | null;
+  daily_usage?: Array<{ date: string; tokens: number }>;
+}
+
+const EFFORT_SHORT: Record<string, { label: string; desc: string }> = {
+  low: { label: '低', desc: '轻量快响应' },
+  medium: { label: '中', desc: '均衡推荐' },
+  high: { label: '高', desc: '深度推理' },
+  xhigh: { label: '超高', desc: '复杂攻坚' },
+  max: { label: '最高', desc: '极深思考' },
+  ultra: { label: '极限', desc: '自动委派' },
+};
+
+const SANDBOX_SHORT: Record<
+  string,
+  { label: string; desc: string; dot: 'safe' | 'info' | 'danger'; tone: '' | 'tone-safe' | 'tone-danger' }
+> = {
+  'read-only': { label: '只读', desc: '仅分析不改文件', dot: 'safe', tone: 'tone-safe' },
+  'workspace-write': { label: '工作区', desc: '仅可写当前项目', dot: 'info', tone: '' },
+  'danger-full-access': { label: '完全放行', desc: '允许联网与装包', dot: 'danger', tone: 'tone-danger' },
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -97,6 +153,9 @@ let isLoadingDiff = false;
 let isRefreshing = false;
 let settingsOpen = true;
 let settingsTouchedByUser = false;
+let usageOpen = false;
+let usageLoading = false;
+let usageData: AccountUsageState | null = null;
 let reviewDraft = '';
 let copiedKey: '' | 'resume' | 'report' = '';
 let copyTimer: number | null = null;
@@ -204,6 +263,36 @@ async function refreshDashboard(manual = false) {
   }
 }
 
+async function fetchAccountUsage() {
+  if (usageLoading) return;
+  usageLoading = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: 'app_get_account_usage',
+      arguments: {},
+    });
+    if (res.structuredContent) {
+      usageData = res.structuredContent as unknown as AccountUsageState;
+    } else {
+      usageData = {
+        ok: false,
+        fetched_at: Date.now() / 1000,
+        error: '未收到用量响应，请刷新 MCP Server 后重试。',
+      };
+    }
+  } catch (err) {
+    usageData = {
+      ok: false,
+      fetched_at: Date.now() / 1000,
+      error: `查询用量失败：${err instanceof Error ? err.message : String(err)}（如刚更新插件，请先在 MCP Servers 中刷新 codex-collab_codex-executor）`,
+    };
+  } finally {
+    usageLoading = false;
+    render();
+  }
+}
+
 async function loadDiff() {
   if (!state?.working_dir) return;
   isLoadingDiff = true;
@@ -247,7 +336,7 @@ async function updateSettings(patch: Partial<ExecSettings>) {
     saveToastTimer = window.setTimeout(() => {
       saveToastVisible = false;
       render();
-    }, 2400);
+    }, 2200);
   }
 }
 
@@ -272,6 +361,217 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.round(sec % 60);
   return `${m}m ${String(s).padStart(2, '0')}s`;
+}
+
+function pctLevel(used: number): 'ok' | 'warn' | 'high' {
+  if (used >= 85) return 'high';
+  if (used >= 60) return 'warn';
+  return 'ok';
+}
+
+function getHeadlineUsagePct(): number | null {
+  const buckets = usageData?.buckets;
+  if (!usageData?.ok || !buckets || buckets.length === 0) return null;
+  const firstWin = buckets[0]?.windows?.[0];
+  return firstWin ? firstWin.used_percent : null;
+}
+
+function renderUsagePanel(): string {
+  if (!usageOpen) return '';
+
+  if (usageLoading && !usageData) {
+    return `
+      <section class="usage-card">
+        <div class="usage-acc-row">
+          <span class="card-title">${icon('gauge')} Codex 账号实时用量</span>
+          <button class="btn icon-only sm" id="btn-close-usage" title="收起">${icon('close', 'icon-xs')}</button>
+        </div>
+        <div class="boot-shell" style="min-height:110px;padding:14px">
+          <div class="boot-spinner"></div>
+          <div class="boot-title">正在查询已关联的 GPT 账号用量…</div>
+          <div class="boot-sub">直接从 Codex 实时拉取订阅与限额窗口</div>
+        </div>
+      </section>
+    `;
+  }
+
+  if (!usageData || !usageData.ok) {
+    return `
+      <section class="usage-card">
+        <div class="usage-acc-row">
+          <span class="card-title">${icon('gauge')} Codex 账号实时用量</span>
+          <div class="row-nowrap">
+            <button class="btn sm ${usageLoading ? 'spinning' : ''}" id="btn-refresh-usage" ${usageLoading ? 'disabled' : ''}>
+              ${icon('refresh', 'icon-xs')} 重试
+            </button>
+            <button class="btn icon-only sm" id="btn-close-usage" title="收起">${icon('close', 'icon-xs')}</button>
+          </div>
+        </div>
+        <div class="banner warn">
+          ${icon('alert')}
+          <div>${esc(usageData?.error || '无法读取账号用量信息，请确认已执行 codex login。')}</div>
+        </div>
+      </section>
+    `;
+  }
+
+  const acc = usageData.account;
+  const planText = formatPlanLabel(acc?.plan_type || usageData.buckets?.[0]?.plan_type || '', acc?.type);
+  const buckets = usageData.buckets || [];
+  const allowed = usageData.ordinary_usage_allowed;
+
+  const statusPill =
+    allowed === false
+      ? `<span class="badge failed">已触及限额</span>`
+      : allowed === true
+        ? `<span class="badge succeeded">额度正常</span>`
+        : '';
+
+  const quotaRows: string[] = [];
+  for (const b of buckets) {
+    const bucketPrefix =
+      buckets.length > 1 ? `${b.limit_name || b.normal_model_slug || b.limit_id} · ` : '';
+
+    if (b.windows && b.windows.length > 0) {
+      for (const w of b.windows) {
+        const lvl = pctLevel(w.used_percent);
+        const rst = formatResetTime(w.resets_at);
+        quotaRows.push(`
+          <div class="quota-item">
+            <div class="quota-top">
+              <span class="quota-title">${esc(bucketPrefix + w.label)}</span>
+              <span class="quota-pct ${lvl}">已用 ${w.used_percent}%</span>
+            </div>
+            <div class="quota-track">
+              <div class="quota-fill ${lvl}" style="width:${Math.max(2, Math.min(100, w.used_percent))}%"></div>
+            </div>
+            <div class="quota-foot">
+              <span>剩余 <strong>${w.remaining_percent}%</strong></span>
+              <span>${rst.relative ? `${esc(rst.relative)}${rst.absolute ? ` (${esc(rst.absolute)})` : ''}` : '动态窗口'}</span>
+            </div>
+          </div>
+        `);
+      }
+    } else if (b.credits?.unlimited) {
+      quotaRows.push(`
+        <div class="quota-item">
+          <div class="quota-top">
+            <span class="quota-title">${esc(bucketPrefix + '当前订阅额度')}</span>
+            <span class="quota-pct ok">无窗口限额 · Unlimited</span>
+          </div>
+        </div>
+      `);
+    }
+
+    if (b.credits?.has_credits) {
+      quotaRows.push(`
+        <div class="quota-item">
+          <div class="quota-top">
+            <span class="quota-title">扩展 Credits 余额</span>
+            <span class="quota-pct ok">${esc(b.credits.balance)}</span>
+          </div>
+        </div>
+      `);
+    }
+
+    if (b.individual_limit) {
+      const usedPct = Math.max(0, 100 - b.individual_limit.remaining_percent);
+      const lvl = pctLevel(usedPct);
+      const rst = formatResetTime(b.individual_limit.resets_at);
+      quotaRows.push(`
+        <div class="quota-item">
+          <div class="quota-top">
+            <span class="quota-title">个人额度控制（${esc(b.individual_limit.used)} / ${esc(b.individual_limit.limit)}）</span>
+            <span class="quota-pct ${lvl}">剩余 ${b.individual_limit.remaining_percent}%</span>
+          </div>
+          <div class="quota-track">
+            <div class="quota-fill ${lvl}" style="width:${Math.max(2, Math.min(100, usedPct))}%"></div>
+          </div>
+          ${rst.relative ? `<div class="quota-foot"><span></span><span>${esc(rst.relative)}</span></div>` : ''}
+        </div>
+      `);
+    }
+  }
+
+  let quotaBody = '';
+  if (quotaRows.length > 0) {
+    quotaBody = `<div class="quota-list">${quotaRows.join('')}</div>`;
+  } else if (usageData.rate_limit_error) {
+    quotaBody = `<div class="banner warn">${icon('alert')} <div>${esc(usageData.rate_limit_error)}</div></div>`;
+  } else if (acc?.type === 'apiKey') {
+    quotaBody = `<div class="muted">当前为 API Key 按量计费模式，无 ChatGPT 订阅周期限额。</div>`;
+  } else {
+    quotaBody = `<div class="muted">当前账号未返回限额窗口（可能不限周期额度或尚未产生用量）。</div>`;
+  }
+
+  const resetCreditsBanner =
+    usageData.reset_credits_available && usageData.reset_credits_available > 0
+      ? `<div class="row"><span class="chip accent">${icon('sparkles', 'icon-xs')} 含 ${usageData.reset_credits_available} 次官方免费额度重置机会</span></div>`
+      : '';
+
+  const ts = usageData.token_summary;
+  const kpiBlock = ts
+    ? `
+      <div class="kpi-grid">
+        <div class="kpi-box">
+          <span class="kpi-label">累计 Token</span>
+          <span class="kpi-val">${esc(formatCompactTokens(ts.lifetime_tokens))}</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">单日峰值</span>
+          <span class="kpi-val">${esc(formatCompactTokens(ts.peak_daily_tokens))}</span>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">连续活跃</span>
+          <span class="kpi-val">${ts.current_streak_days ?? '—'} 天</span>
+        </div>
+      </div>
+    `
+    : '';
+
+  const daily = usageData.daily_usage || [];
+  let sparkBlock = '';
+  if (daily.length > 1) {
+    const maxTok = Math.max(1, ...daily.map((d) => d.tokens));
+    const bars = daily
+      .map((d) => {
+        const h = Math.max(8, Math.round((d.tokens / maxTok) * 100));
+        return `<div class="spark-bar" style="height:${h}%" title="${esc(d.date)} · ${esc(formatCompactTokens(d.tokens))} tokens"></div>`;
+      })
+      .join('');
+    sparkBlock = `
+      <div class="spark-wrap">
+        <div class="row space-between">
+          <span class="muted">近 ${daily.length} 天 Token 趋势</span>
+          <span class="muted mono">${esc(daily[0].date.slice(5))} → ${esc(daily[daily.length - 1].date.slice(5))}</span>
+        </div>
+        <div class="spark-bars">${bars}</div>
+      </div>
+    `;
+  }
+
+  return `
+    <section class="usage-card">
+      <div class="usage-acc-row">
+        <div class="usage-acc-info">
+          <span class="plan-pill">${esc(planText)}</span>
+          ${acc?.email ? `<span class="usage-email" title="${esc(acc.email)}">${esc(acc.email)}</span>` : ''}
+          ${acc?.workspace_name ? `<span class="chip">${esc(acc.workspace_name)}</span>` : ''}
+          ${statusPill}
+        </div>
+        <div class="row-nowrap">
+          <button class="btn icon-only sm ${usageLoading ? 'spinning' : ''}" id="btn-refresh-usage" title="重新向 GPT 账号拉取实时用量" ${usageLoading ? 'disabled' : ''}>
+            ${icon('refresh', 'icon-xs')}
+          </button>
+          <button class="btn icon-only sm" id="btn-close-usage" title="收起">${icon('close', 'icon-xs')}</button>
+        </div>
+      </div>
+      ${quotaBody}
+      ${resetCreditsBanner}
+      ${kpiBlock}
+      ${sparkBlock}
+    </section>
+  `;
 }
 
 function render() {
@@ -318,39 +618,47 @@ function render() {
   const effortList =
     activeModelMeta && activeModelMeta.supported_reasoning_levels.length > 0
       ? activeModelMeta.supported_reasoning_levels.map((e) => e.effort)
-      : ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+      : ['low', 'medium', 'high', 'xhigh'];
 
   const modelOptions = [
-    `<option value="" ${cfg.model === '' ? 'selected' : ''}>跟随默认 (${esc(defs.model)})</option>`,
+    `<option value="" ${cfg.model === '' ? 'selected' : ''}>默认 · ${esc(defs.model)}</option>`,
     ...catalog.map(
       (m) =>
-        `<option value="${esc(m.slug)}" ${cfg.model === m.slug ? 'selected' : ''}>${esc(m.display_name)} (${esc(m.slug)})</option>`,
+        `<option value="${esc(m.slug)}" ${cfg.model === m.slug ? 'selected' : ''}>${esc(m.display_name)}${m.display_name !== m.slug ? ` · ${esc(m.slug)}` : ''}</option>`,
     ),
   ];
   if (cfg.model && !catalog.some((m) => m.slug === cfg.model)) {
     modelOptions.push(`<option value="${esc(cfg.model)}" selected>${esc(cfg.model)}</option>`);
   }
 
-  const effortOptions = [
-    `<option value="" ${cfg.reasoning_effort === '' ? 'selected' : ''}>跟随默认 (${esc(defs.reasoning_effort)})</option>`,
-    ...effortList.map(
-      (eff) =>
-        `<option value="${esc(eff)}" ${cfg.reasoning_effort === eff ? 'selected' : ''}>${esc(EFFORT_LABELS[eff] || eff)}</option>`,
-    ),
-  ];
-  if (cfg.reasoning_effort && !effortList.includes(cfg.reasoning_effort)) {
-    effortOptions.push(
-      `<option value="${esc(cfg.reasoning_effort)}" selected>${esc(EFFORT_LABELS[cfg.reasoning_effort] || cfg.reasoning_effort)}</option>`,
-    );
-  }
-
-  const fastLabel = activeModelMeta?.fast_description
-    ? `快速 · ${activeModelMeta.fast_description}`
-    : '快速 · Fast 模式（消耗更快）';
   const speedNorm: 'standard' | 'fast' =
     cfg.speed_tier === 'fast' || cfg.speed_tier === 'priority' ? 'fast' : 'standard';
-  const effectiveEffort = cfg.reasoning_effort || defs.reasoning_effort;
   const activePreset = detectActivePreset(cfg.reasoning_effort, speedNorm);
+
+  // High-signal concise values for the 4 Codex Desktop Spec Tiles
+  const modelTileVal = cfg.model
+    ? activeModelMeta?.display_name || cfg.model
+    : activeModelMeta?.display_name || defs.model;
+  const modelTileSub = cfg.model ? cfg.model : '跟随 CLI 默认';
+
+  const rawEff = cfg.reasoning_effort || defs.reasoning_effort;
+  const effMeta = EFFORT_SHORT[rawEff] || { label: rawEff || '默认', desc: 'CLI 默认档' };
+  const effortTileVal = cfg.reasoning_effort ? effMeta.label : `默认·${effMeta.label}`;
+  const effortTileSub = effMeta.desc;
+
+  const speedTileVal = speedNorm === 'fast' ? '⚡ 快速' : '标准';
+  const speedTileSub =
+    speedNorm === 'fast' ? activeModelMeta?.fast_description || 'Priority 加速' : '常规速率';
+
+  const sandboxMeta = SANDBOX_SHORT[cfg.sandbox_mode] || SANDBOX_SHORT['workspace-write'];
+
+  const effortButtons = [
+    `<button class="seg-btn ${cfg.reasoning_effort === '' ? 'active' : ''}" data-effort="">默认</button>`,
+    ...effortList.map((eff) => {
+      const info = EFFORT_SHORT[eff] || { label: eff, desc: eff };
+      return `<button class="seg-btn ${cfg.reasoning_effort === eff ? 'active' : ''}" data-effort="${esc(eff)}" title="${esc(eff)} · ${esc(info.desc)}">${esc(info.label)}</button>`;
+    }),
+  ].join('');
 
   const jobOptions = state.jobs
     .map(
@@ -394,7 +702,7 @@ function render() {
               ${
                 job
                   ? 'Codex 正在后台初始化会话，事件将在此实时滚动展示。'
-                  : '在主对话中让 Gemini 派发编码或实验任务，或先在上方预设你偏好的模型与思考强度档位。'
+                  : '在主对话中让 Gemini 派发编码或实验任务，或先在上方快速切好模型、思考强度与权限档位。'
               }
             </div>
           </div>
@@ -540,6 +848,7 @@ function render() {
 
   const resumeCmd = job?.session_id ? `codex resume ${job.session_id}` : '';
   const statusLabel = job ? STATUS_LABELS[job.status] || job.status.toUpperCase() : '';
+  const headlinePct = getHeadlineUsagePct();
 
   root.innerHTML = `
     <div class="shell">
@@ -551,7 +860,7 @@ function render() {
             <span class="brand-title">Codex Console</span>
             <span class="cli-pill ${state.codex_bin ? 'ok' : 'missing'}" title="${esc(state.codex_bin || '未检测到 codex CLI')}">
               <span class="dot"></span>
-              ${state.codex_bin ? 'CLI Ready' : 'CLI 未安装'}
+              ${state.codex_bin ? 'Ready' : '未安装'}
             </span>
           </div>
           <div class="row-nowrap">
@@ -561,6 +870,15 @@ function render() {
                 : ''
             }
             ${job ? `<span class="elapsed-chip">${esc(formatDuration(job.elapsed_sec))}</span>` : ''}
+            <button class="usage-btn ${usageOpen ? 'active' : ''}" id="btn-usage" title="实时查询已关联 GPT 账号的订阅用量">
+              ${icon('gauge', 'icon-xs')}
+              <span>用量</span>
+              ${
+                headlinePct !== null
+                  ? `<span class="usage-mini-pct ${pctLevel(headlinePct)}">${headlinePct}%</span>`
+                  : ''
+              }
+            </button>
             <button class="btn icon-only ${isRefreshing ? 'spinning' : ''}" id="btn-refresh" title="刷新面板">
               ${icon('refresh')}
             </button>
@@ -585,6 +903,9 @@ function render() {
         }
       </header>
 
+      <!-- Dynamic Account Usage Panel -->
+      ${renderUsagePanel()}
+
       ${
         !state.codex_bin
           ? `<div class="banner warn">${icon('alert')} <div>未检测到本地 <code>codex</code> 命令。请先在终端运行 <code>npm install -g @openai/codex</code> 并执行 <code>codex login</code>。</div></div>`
@@ -604,11 +925,11 @@ function render() {
             <div class="meta-strip">
               <div class="meta-chips">
                 <span class="chip accent">${esc(job.model)}</span>
-                <span class="chip">${esc(job.reasoning_effort)}</span>
+                <span class="chip">${esc(EFFORT_SHORT[job.reasoning_effort]?.label || job.reasoning_effort)}</span>
                 <span class="chip ${job.speed_tier === 'fast' ? 'fast' : ''}">
-                  ${job.speed_tier === 'fast' ? `${icon('zap', 'icon-xs')} 快速` : '标准速度'}
+                  ${job.speed_tier === 'fast' ? `${icon('zap', 'icon-xs')} 快速` : '标准'}
                 </span>
-                <span class="chip">${esc(job.sandbox_mode)}</span>
+                <span class="chip">${esc(SANDBOX_SHORT[job.sandbox_mode]?.label || job.sandbox_mode)}</span>
               </div>
               ${
                 resumeCmd
@@ -625,80 +946,122 @@ function render() {
           : ''
       }
 
-      <!-- Collapsible Execution Settings Card -->
-      <section class="card">
-        <button class="settings-toggle" id="btn-toggle-settings" aria-expanded="${settingsOpen}">
-          <span class="card-title">${icon('sliders')} 执行档位控制</span>
+      <!-- Codex Desktop Style Execution Control Dock -->
+      <section class="cdx-dock">
+        <div class="cdx-dock-head">
+          <button class="cdx-dock-trigger" id="btn-toggle-settings" aria-expanded="${settingsOpen}">
+            ${icon('sliders')}
+            <span>执行档位</span>
+            <span class="icon chevron ${settingsOpen ? 'open' : ''}">${icon('chevronDown', 'icon-xs')}</span>
+          </button>
           <div class="row-nowrap">
             <span class="save-toast ${saveToastVisible ? 'visible' : ''}">${icon('check', 'icon-xs')} 已保存</span>
-            <span class="icon chevron ${settingsOpen ? 'open' : ''}">${icon('chevronDown')}</span>
+            <button
+              class="lock-pill ${cfg.lock_overrides ? 'locked' : ''}"
+              id="btn-toggle-lock"
+              title="${cfg.lock_overrides ? '已锁定：优先使用面板档位，覆盖 Gemini 传参' : '未锁定：允许 Gemini 按任务动态指定档位'}"
+            >
+              ${icon(cfg.lock_overrides ? 'lock' : 'unlock', 'icon-xs')}
+              <span>${cfg.lock_overrides ? '面板锁定' : '允许覆盖'}</span>
+            </button>
           </div>
-        </button>
+        </div>
+
+        <!-- 4-Tile Concise High-Signal Spec Summary -->
+        <div class="spec-grid">
+          <div class="spec-tile" title="${esc(activeSlug)}">
+            <span class="spec-k">模型 ${icon('cpu', 'icon-xs')}</span>
+            <span class="spec-v">${esc(modelTileVal)}</span>
+            <span class="spec-sub">${esc(modelTileSub)}</span>
+          </div>
+          <div class="spec-tile">
+            <span class="spec-k">思考 ${icon('brain', 'icon-xs')}</span>
+            <span class="spec-v">${esc(effortTileVal)}</span>
+            <span class="spec-sub">${esc(effortTileSub)}</span>
+          </div>
+          <div class="spec-tile ${speedNorm === 'fast' ? 'tone-fast' : ''}">
+            <span class="spec-k">速度 ${icon('zap', 'icon-xs')}</span>
+            <span class="spec-v">${esc(speedTileVal)}</span>
+            <span class="spec-sub">${esc(speedTileSub)}</span>
+          </div>
+          <div class="spec-tile ${sandboxMeta.tone}">
+            <span class="spec-k">权限 ${icon('shield', 'icon-xs')}</span>
+            <span class="spec-v"><span class="spec-dot ${sandboxMeta.dot}"></span>${esc(sandboxMeta.label)}</span>
+            <span class="spec-sub">${esc(sandboxMeta.desc)}</span>
+          </div>
+        </div>
 
         ${
-          !settingsOpen
+          settingsOpen
             ? `
-              <div class="settings-summary">
-                <span class="chip accent">${esc(cfg.model || defs.model)}</span>
-                <span class="chip">${esc(effectiveEffort)}</span>
-                <span class="chip ${speedNorm === 'fast' ? 'fast' : ''}">${speedNorm === 'fast' ? '⚡ 快速' : '标准速度'}</span>
-                <span class="chip">${esc(cfg.sandbox_mode)}</span>
-                ${cfg.lock_overrides ? `<span class="chip lock">${icon('lock', 'icon-xs')} 已锁定</span>` : ''}
-              </div>
-            `
-            : `
-              <div class="settings-body">
-                <div class="preset-row">
-                  <button class="preset-pill ${activePreset === 'fast-lite' ? 'active' : ''}" data-preset="fast-lite">
+              <div class="cdx-controls">
+                <!-- Model Row -->
+                <div class="cdx-row">
+                  <div class="cdx-row-head">
+                    <label class="cdx-label" for="cfg-model">模型</label>
+                    <span class="cdx-hint">同步本机 Codex 目录</span>
+                  </div>
+                  <select id="cfg-model">${modelOptions.join('')}</select>
+                </div>
+
+                <!-- Reasoning Effort Segmented Bar -->
+                <div class="cdx-row">
+                  <div class="cdx-row-head">
+                    <span class="cdx-label">思考强度</span>
+                    <span class="cdx-hint">${esc(effortTileSub)}</span>
+                  </div>
+                  <div class="seg-bar" role="group" aria-label="思考强度">
+                    ${effortButtons}
+                  </div>
+                </div>
+
+                <!-- Speed & Sandbox Split Row -->
+                <div class="cdx-split">
+                  <div class="cdx-row">
+                    <div class="cdx-row-head">
+                      <span class="cdx-label">速度</span>
+                      <span class="cdx-hint">${speedNorm === 'fast' ? '2x 加速' : '常规'}</span>
+                    </div>
+                    <div class="seg-bar" role="group" aria-label="执行速度">
+                      <button class="seg-btn ${speedNorm === 'standard' ? 'active' : ''}" data-speed="standard">标准</button>
+                      <button class="seg-btn ${speedNorm === 'fast' ? 'active tone-fast' : ''}" data-speed="fast">
+                        ${icon('zap', 'icon-xs')} 快速
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="cdx-row">
+                    <div class="cdx-row-head">
+                      <span class="cdx-label">权限</span>
+                      <span class="cdx-hint">${esc(sandboxMeta.desc)}</span>
+                    </div>
+                    <div class="seg-bar" role="group" aria-label="沙盒权限">
+                      <button class="seg-btn ${cfg.sandbox_mode === 'read-only' ? 'active tone-safe' : ''}" data-sandbox="read-only">只读</button>
+                      <button class="seg-btn ${cfg.sandbox_mode === 'workspace-write' ? 'active' : ''}" data-sandbox="workspace-write">工作区</button>
+                      <button class="seg-btn ${cfg.sandbox_mode === 'danger-full-access' ? 'active tone-danger' : ''}" data-sandbox="danger-full-access">放行</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Quick Presets Strip -->
+                <div class="preset-strip">
+                  <span class="preset-strip-label">快捷档位</span>
+                  <button class="preset-chip ${activePreset === 'fast-lite' ? 'active' : ''}" data-preset="fast-lite">
                     ${icon('zap', 'icon-xs')} 极速轻量
                   </button>
-                  <button class="preset-pill ${activePreset === 'balanced' ? 'active' : ''}" data-preset="balanced">
-                    ${icon('scale', 'icon-xs')} 均衡默认
+                  <button class="preset-chip ${activePreset === 'balanced' ? 'active' : ''}" data-preset="balanced">
+                    ${icon('scale', 'icon-xs')} 均衡
                   </button>
-                  <button class="preset-pill ${activePreset === 'deep' ? 'active' : ''}" data-preset="deep">
-                    ${icon('brain', 'icon-xs')} 深度攻坚
+                  <button class="preset-chip ${activePreset === 'deep' ? 'active' : ''}" data-preset="deep">
+                    ${icon('brain', 'icon-xs')} 深度
                   </button>
-                  <button class="preset-pill ${activePreset === 'fast-deep' ? 'active' : ''}" data-preset="fast-deep">
+                  <button class="preset-chip ${activePreset === 'fast-deep' ? 'active' : ''}" data-preset="fast-deep">
                     ${icon('rocket', 'icon-xs')} 极速攻坚
                   </button>
                 </div>
-
-                <div class="ctrl-grid">
-                  <div class="field">
-                    <label for="cfg-model">执行模型（同步自本机 Codex）</label>
-                    <select id="cfg-model">${modelOptions.join('')}</select>
-                  </div>
-                  <div class="field">
-                    <label for="cfg-effort">思考强度（reasoning_effort）</label>
-                    <select id="cfg-effort">${effortOptions.join('')}</select>
-                  </div>
-                  <div class="field">
-                    <label for="cfg-speed">执行速度</label>
-                    <select id="cfg-speed">
-                      <option value="standard" ${speedNorm === 'standard' ? 'selected' : ''}>普通 · 标准速度</option>
-                      <option value="fast" ${speedNorm === 'fast' ? 'selected' : ''}>${esc(fastLabel)}</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="cfg-sandbox">沙盒权限（sandbox）</label>
-                    <select id="cfg-sandbox">
-                      <option value="workspace-write" ${cfg.sandbox_mode === 'workspace-write' ? 'selected' : ''}>workspace-write（默认安全）</option>
-                      <option value="read-only" ${cfg.sandbox_mode === 'read-only' ? 'selected' : ''}>read-only（只读分析）</option>
-                      <option value="danger-full-access" ${cfg.sandbox_mode === 'danger-full-access' ? 'selected' : ''}>danger-full-access（允许联网/装包）</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="switch-row">
-                  <label class="switch-label">
-                    <input class="switch-input" id="cfg-lock" type="checkbox" ${cfg.lock_overrides ? 'checked' : ''} />
-                    <span class="switch-track"></span>
-                    <span>锁定面板档位（优先于 Gemini 传参）</span>
-                  </label>
-                  <span class="muted">下次任务生效</span>
-                </div>
               </div>
             `
+            : ''
         }
       </section>
 
@@ -776,6 +1139,20 @@ function render() {
 
   document.getElementById('btn-refresh')?.addEventListener('click', () => void refreshDashboard(true));
 
+  document.getElementById('btn-usage')?.addEventListener('click', () => {
+    usageOpen = !usageOpen;
+    if (usageOpen) {
+      void fetchAccountUsage();
+    } else {
+      render();
+    }
+  });
+  document.getElementById('btn-refresh-usage')?.addEventListener('click', () => void fetchAccountUsage());
+  document.getElementById('btn-close-usage')?.addEventListener('click', () => {
+    usageOpen = false;
+    render();
+  });
+
   document.getElementById('btn-cancel')?.addEventListener('click', async () => {
     if (!job) return;
     await app.callServerTool({ name: 'app_cancel_job', arguments: { job_id: job.job_id } });
@@ -796,25 +1173,37 @@ function render() {
     render();
   });
 
+  document.getElementById('btn-toggle-lock')?.addEventListener('click', () => {
+    void updateSettings({ lock_overrides: !cfg.lock_overrides });
+  });
+
   document.getElementById('btn-load-diff')?.addEventListener('click', () => void loadDiff());
 
   document.getElementById('cfg-model')?.addEventListener('change', (e) => {
     void updateSettings({ model: (e.target as HTMLSelectElement).value });
   });
-  document.getElementById('cfg-effort')?.addEventListener('change', (e) => {
-    void updateSettings({ reasoning_effort: (e.target as HTMLSelectElement).value });
-  });
-  document.getElementById('cfg-speed')?.addEventListener('change', (e) => {
-    void updateSettings({ speed_tier: (e.target as HTMLSelectElement).value });
-  });
-  document.getElementById('cfg-sandbox')?.addEventListener('change', (e) => {
-    void updateSettings({ sandbox_mode: (e.target as HTMLSelectElement).value });
-  });
-  document.getElementById('cfg-lock')?.addEventListener('change', (e) => {
-    void updateSettings({ lock_overrides: (e.target as HTMLInputElement).checked });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-effort]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      void updateSettings({ reasoning_effort: btn.dataset.effort ?? '' });
+    });
   });
 
-  document.querySelectorAll<HTMLButtonElement>('.preset-pill').forEach((btn) => {
+  document.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const spd = btn.dataset.speed;
+      if (spd) void updateSettings({ speed_tier: spd });
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-sandbox]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sb = btn.dataset.sandbox;
+      if (sb) void updateSettings({ sandbox_mode: sb });
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('.preset-chip').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = btn.dataset.preset;
       if (p === 'fast-lite') void updateSettings({ reasoning_effort: 'low', speed_tier: 'fast' });

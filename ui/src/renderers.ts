@@ -326,3 +326,56 @@ export function gitStatusClass(status: string): string {
   if (s.includes('M')) return 'st-m';
   return 'st-u';
 }
+
+export function formatCompactTokens(n: number | null | undefined): string {
+  if (n === null || n === undefined || Number.isNaN(n)) return '—';
+  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+export function formatPlanLabel(planType: string, accType?: string): string {
+  if (accType === 'apiKey') return 'API Key';
+  const map: Record<string, string> = {
+    free: 'Free',
+    go: 'Go',
+    plus: 'Plus',
+    pro: 'Pro',
+    prolite: 'Pro Lite',
+    promax: 'Pro Max',
+    team: 'Team',
+    business: 'Business',
+    enterprise: 'Enterprise',
+    edu: 'Edu',
+    edu_plus: 'Edu Plus',
+    edu_pro: 'Edu Pro',
+  };
+  const key = (planType || '').toLowerCase();
+  return map[key] || (planType ? planType.toUpperCase() : 'ChatGPT');
+}
+
+export function formatResetTime(resetsAt: number | null | undefined): { relative: string; absolute: string } {
+  if (!resetsAt) return { relative: '', absolute: '' };
+  const nowSec = Math.floor(Date.now() / 1000);
+  const diff = resetsAt - nowSec;
+  let relative = '即将重置';
+  if (diff > 60) {
+    const days = Math.floor(diff / 86400);
+    const hours = Math.floor((diff % 86400) / 3600);
+    const mins = Math.floor((diff % 3600) / 60);
+    if (days > 0) {
+      relative = hours > 0 ? `${days} 天 ${hours} 小时后重置` : `${days} 天后重置`;
+    } else if (hours > 0) {
+      relative = mins > 0 ? `${hours} 小时 ${mins} 分钟后重置` : `${hours} 小时后重置`;
+    } else {
+      relative = `${mins} 分钟后重置`;
+    }
+  }
+  const d = new Date(resetsAt * 1000);
+  const pad = (v: number) => String(v).padStart(2, '0');
+  const absolute = Number.isNaN(d.getTime())
+    ? ''
+    : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return { relative, absolute };
+}
