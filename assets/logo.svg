@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg-grad" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E1B4B" />
+      <stop offset="52%" stop-color="#172554" />
+      <stop offset="100%" stop-color="#0F293A" />
+    </linearGradient>
+    <linearGradient id="ring-grad" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.85" />
+    </linearGradient>
+    <linearGradient id="spark-grad" x1="68" y1="26" x2="100" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD" />
+      <stop offset="50%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <linearGradient id="cmd-grad" x1="32" y1="54" x2="88" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F2FE" />
+      <stop offset="100%" stop-color="#6EE7B7" />
+    </linearGradient>
+  </defs>
+
+  <!-- Safe ~10% outer margin (12px on 128px canvas) -->
+  <rect x="12" y="12" width="104" height="104" rx="26" fill="url(#bg-grad)" />
+  <rect x="13.5" y="13.5" width="101" height="101" rx="24.5" stroke="url(#ring-grad)" stroke-width="3" />
+
+  <!-- Subtle internal ambient arc -->
+  <path
+    d="M28 84C34 94 46 100 64 100C86 100 100 86 100 64"
+    stroke="#38BDF8"
+    stroke-opacity="0.16"
+    stroke-width="2.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Codex terminal chevron (>) -->
+  <path
+    d="M36 52L58 69L36 86"
+    stroke="url(#cmd-grad)"
+    stroke-width="9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Codex execution cursor bar (_) -->
+  <line
+    x1="64"
+    y1="86"
+    x2="92"
+    y2="86"
+    stroke="#34D399"
+    stroke-width="9"
+    stroke-linecap="round"
+  />
+
+  <!-- Gemini planning 4-point spark -->
+  <path
+    d="M84 28C85.6 38.4 89.6 42.4 100 44C89.6 45.6 85.6 49.6 84 60C82.4 49.6 78.4 45.6 68 44C78.4 42.4 82.4 38.4 84 28Z"
+    fill="url(#spark-grad)"
+  />
+  <!-- Secondary micro star -->
+  <circle cx="42" cy="36" r="3.5" fill="#818CF8" fill-opacity="0.85" />
+</svg>

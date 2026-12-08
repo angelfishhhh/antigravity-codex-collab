@@ -6,9 +6,12 @@ PLUGIN_DIR="${1:-$HOME/.gemini/config/plugins/codex-collab}"
 CODEX_BIN_OVERRIDE="${CODEX_BIN:-}"
 
 echo "==> Deploying codex-collab plugin to ${PLUGIN_DIR}"
-mkdir -p "${PLUGIN_DIR}/skills/codex-collab" "${PLUGIN_DIR}/server" "${PLUGIN_DIR}/ui/src"
+mkdir -p "${PLUGIN_DIR}/assets" "${PLUGIN_DIR}/skills/codex-collab" "${PLUGIN_DIR}/server" "${PLUGIN_DIR}/ui/src"
 
 cp -f "${REPO_ROOT}/plugin.json" "${PLUGIN_DIR}/plugin.json"
+if [ -d "${REPO_ROOT}/assets" ]; then
+  cp -rf "${REPO_ROOT}/assets/." "${PLUGIN_DIR}/assets/"
+fi
 cp -f "${REPO_ROOT}/skills/codex-collab/SKILL.md" "${PLUGIN_DIR}/skills/codex-collab/SKILL.md"
 cp -f "${REPO_ROOT}/server/codex_mcp_server.py" "${PLUGIN_DIR}/server/codex_mcp_server.py"
 cp -f "${REPO_ROOT}/server/requirements.txt" "${PLUGIN_DIR}/server/requirements.txt"
@@ -18,7 +21,7 @@ for f in package.json package-lock.json tsconfig.json vite.config.ts index.html;
     cp -f "${REPO_ROOT}/ui/${f}" "${PLUGIN_DIR}/ui/${f}"
   fi
 done
-cp -f "${REPO_ROOT}/ui/src/main.ts" "${PLUGIN_DIR}/ui/src/main.ts"
+cp -rf "${REPO_ROOT}/ui/src/." "${PLUGIN_DIR}/ui/src/"
 
 VENV_DIR="${PLUGIN_DIR}/server/.venv"
 VENV_PY="${VENV_DIR}/bin/python"

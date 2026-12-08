@@ -17,12 +17,16 @@ $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Write-Host "==> Deploying codex-collab plugin to $PluginDir" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path `
     $PluginDir, `
+    (Join-Path $PluginDir "assets"), `
     (Join-Path $PluginDir "skills\codex-collab"), `
     (Join-Path $PluginDir "server"), `
     (Join-Path $PluginDir "ui\src") | Out-Null
 
 # 1. Sync source files (preserving existing .venv / node_modules / runtime data)
 Copy-Item -Force (Join-Path $RepoRoot "plugin.json") (Join-Path $PluginDir "plugin.json")
+if (Test-Path (Join-Path $RepoRoot "assets")) {
+    Copy-Item -Force -Recurse (Join-Path $RepoRoot "assets\*") (Join-Path $PluginDir "assets")
+}
 Copy-Item -Force (Join-Path $RepoRoot "skills\codex-collab\SKILL.md") (Join-Path $PluginDir "skills\codex-collab\SKILL.md")
 Copy-Item -Force (Join-Path $RepoRoot "server\codex_mcp_server.py") (Join-Path $PluginDir "server\codex_mcp_server.py")
 Copy-Item -Force (Join-Path $RepoRoot "server\requirements.txt") (Join-Path $PluginDir "server\requirements.txt")
@@ -33,7 +37,7 @@ foreach ($f in @("package.json", "package-lock.json", "tsconfig.json", "vite.con
         Copy-Item -Force $srcFile (Join-Path $PluginDir "ui\$f")
     }
 }
-Copy-Item -Force (Join-Path $RepoRoot "ui\src\main.ts") (Join-Path $PluginDir "ui\src\main.ts")
+Copy-Item -Force -Recurse (Join-Path $RepoRoot "ui\src\*") (Join-Path $PluginDir "ui\src")
 
 # 2. Setup isolated Python virtualenv & install MCP SDK
 $VenvDir = Join-Path $PluginDir "server\.venv"
