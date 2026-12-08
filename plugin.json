@@ -1,7 +1,7 @@
 {
   "name": "codex-collab",
   "displayName": "Codex Collab",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "logo": "assets/logo.svg",
   "description": "Gemini 规划审阅 + Codex CLI 异步执行的协同研发插件，内置侧边栏 Codex Console 实时监控、执行档位切换与交互审阅面板。",
   "author": {

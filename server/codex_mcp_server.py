@@ -1121,7 +1121,7 @@ class _CodexAppServerClient:
             init_res = await self._raw_request(
                 "initialize",
                 {
-                    "clientInfo": {"name": "codex-collab", "title": "Codex Collab", "version": "2.0.0"},
+                    "clientInfo": {"name": "codex-collab", "title": "Codex Collab", "version": "2.1.0"},
                     "capabilities": {"experimentalApi": True},
                 },
                 timeout_sec=timeout_sec,

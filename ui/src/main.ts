@@ -132,7 +132,7 @@ const STATUS_LABELS: Record<string, string> = {
   cancelled: '已中止',
 };
 
-const app = new App({ name: 'Codex Console', version: '2.0.0' }, {});
+const app = new App({ name: 'Codex Console', version: '2.1.0' }, {});
 const root = document.getElementById('app')!;
 
 let state: DashboardState | null = null;

@@ -1,23 +1,29 @@
-# antigravity-codex-collab
+<p align="center">
+  <img src="./assets/logo.svg" alt="Codex Collab Logo" width="84" height="84" />
+</p>
 
-English | [简体中文](./README.md)
+<h1 align="center">antigravity-codex-collab</h1>
 
-A **Google Antigravity** plugin for dual-agent engineering and scientific research workflows: **Gemini** handles architecture planning, task contracts, and incremental `git diff` reviews, while **OpenAI Codex CLI** runs background coding, refactoring, and verification tasks—paired with an interactive side-pane **Codex Console** (Antigravity MCP App).
+<p align="center">
+  <strong>English</strong> · <a href="./README.md">简体中文</a> · <a href="./CHANGELOG.md">Changelog (v2.1.0)</a>
+</p>
 
-> Reuses your existing **Google AI Pro** and **ChatGPT Pro** subscriptions directly—no pay-per-token API key and no manual copy-pasting between apps.
+A **Google Antigravity** plugin for dual-agent engineering and scientific research workflows: **Gemini** handles architecture planning, task contracts, and incremental `git diff` reviews, while **OpenAI Codex CLI** runs background coding, refactoring, and verification tasks—paired with a redesigned side-pane **Codex Console** (Antigravity MCP App).
+
+> Reuses your existing **Google AI Pro** and **ChatGPT Plus / Pro** subscriptions directly—no pay-per-token API key and no manual copy-pasting between apps.
 
 ---
 
 ## Features
 
-- **Packaged Antigravity Plugin**: Bundles `plugin.json`, an async MCP server, a side-pane MCP App UI, and the `codex-collab` Skill into one toggleable unit.
+- **Packaged Antigravity Plugin**: Bundles `plugin.json`, custom vector logo (`assets/logo.svg`), an async MCP server, a side-pane MCP App UI, and the `codex-collab` Skill into one toggleable unit.
 - **Non-Blocking Async Execution**: Manages long-running Codex jobs via `start_codex_task`, `poll_codex_task`, and `cancel_codex_task` with full process-tree cleanup (`taskkill /T /F` on Windows) and stdin prompt piping (eliminating Windows `.cmd` length and escaping bugs).
 - **Context-Preserving Review Loop**: Uses `resume_codex_task` (`codex exec resume <session_id>`) when Gemini rejects a diff so Codex fixes issues without cold-starting, guarded by a 3-round circuit breaker and `base_commit` incremental diffs.
-- **Side-Pane MCP App (`Codex Console`)**:
-  - Live JSONL event timeline parsed from `codex exec --json`.
-  - **Auto-Synced Local Model Catalog**: Reads `~/.codex/models_cache.json` and `~/.codex/config.toml` dynamically so available models and their exact supported reasoning efforts (`low` through `ultra`) always match your Codex installation.
-  - **Persisted Execution Controls**: Pick model, reasoning effort, speed (**Standard** / **Fast**), and sandbox mode directly in the sidebar, saved server-side in `${PLUGIN_DATA}/settings.json`.
-  - **Human-in-the-Loop Controls**: Click changed files to open them in Antigravity (`toggle-aux-pane`), inspect diffs and `.collab/` docs, stop running jobs, or send approve/reject review actions straight back into chat.
+- **Redesigned Side-Pane MCP App (`Codex Console`)**:
+  - **Native Light & Dark Theming + Instant Startup**: Adapts cleanly to Antigravity host CSS tokens with zero external CDN requests, backed by `mtime`-based server caches, non-blocking `git status`, and race-free startup hydration.
+  - **Codex Desktop-Style Control Dock**: Four high-signal spec tiles (Model, Reasoning Effort, Speed, Permissions) plus tactile segmented pill controls auto-synced from `~/.codex/models_cache.json` and `~/.codex/config.toml`, 4 quick presets, and a lock-override toggle persisted in `${PLUGIN_DATA}/settings.json`.
+  - **Live Dynamic GPT Account Usage Viewer**: Queries your linked ChatGPT account via a persistent pipelined `codex app-server` client with background pre-warming and SWR caching—dynamically rendering only the real rate-limit windows returned by OpenAI (e.g. weekly window only on Pro/Pro Lite, 5-hour + weekly windows on Plus) plus available free reset credits.
+  - **Rich Inspection & Human-in-the-Loop Controls**: Categorized & filterable JSONL event timeline, syntax-colored Git diff preview with `+N / -M` stats, safe Markdown rendering for final reports and `.collab/` docs, one-click `codex resume <session_id>` copy, `toggle-aux-pane` file opening, and flicker-free polling that preserves drafts and scroll position.
 
 ---
 
