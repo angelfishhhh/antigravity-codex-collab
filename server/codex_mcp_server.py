@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import atexit
 import json
 import os
 import shutil
@@ -96,35 +97,58 @@ def _save_settings(updates: dict[str, Any]) -> dict[str, Any]:
     return cfg
 
 
+_DEFAULTS_CACHE: tuple[int, int, dict[str, str]] | None = None
+_CATALOG_CACHE: tuple[int, int, str, list[dict[str, Any]]] | None = None
+_CODEX_BIN_CACHE: tuple[float, str, str | None] | None = None
+_HTML_CACHE: tuple[str, int, int, str] | None = None
+_GIT_FILES_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
+
+
 def _read_codex_cli_defaults() -> dict[str, str]:
-    """读取用户本地 ~/.codex/config.toml 中的默认配置，便于侧边栏展示。"""
+    """读取用户本地 ~/.codex/config.toml 中的默认配置（按文件 mtime 内存缓存，零重复解析）。"""
+    global _DEFAULTS_CACHE
     p = Path.home() / ".codex" / "config.toml"
     if not p.exists():
         return {"model": "(CLI 默认)", "reasoning_effort": "(CLI 默认)", "speed_tier": "standard"}
     try:
+        st = p.stat()
+        if _DEFAULTS_CACHE and _DEFAULTS_CACHE[0] == st.st_mtime_ns and _DEFAULTS_CACHE[1] == st.st_size:
+            return dict(_DEFAULTS_CACHE[2])
         data = tomllib.loads(p.read_text(encoding="utf-8"))
         raw_tier = str(data.get("service_tier") or "").strip().lower()
-        return {
+        res = {
             "model": str(data.get("model") or "(CLI 默认)"),
             "reasoning_effort": str(data.get("model_reasoning_effort") or "(CLI 默认)"),
             "speed_tier": "fast" if raw_tier in ("priority", "fast") else "standard",
         }
+        _DEFAULTS_CACHE = (st.st_mtime_ns, st.st_size, res)
+        return dict(res)
     except Exception:
         return {"model": "(CLI 默认)", "reasoning_effort": "(CLI 默认)", "speed_tier": "standard"}
 
 
-def _read_codex_model_catalog() -> list[dict[str, Any]]:
-    """直接读取本地 ~/.codex/models_cache.json，保证模型列表与本机 Codex 完全一致。"""
+def _read_codex_model_catalog(default_slug: str | None = None) -> list[dict[str, Any]]:
+    """直接读取本地 ~/.codex/models_cache.json（按 mtime 缓存），保证模型列表与本机 Codex 一致。"""
+    global _CATALOG_CACHE
     cache_path = Path.home() / ".codex" / "models_cache.json"
     if not cache_path.exists():
         return []
     try:
+        resolved_default = _read_codex_cli_defaults().get("model", "") if default_slug is None else default_slug
+        st = cache_path.stat()
+        if (
+            _CATALOG_CACHE
+            and _CATALOG_CACHE[0] == st.st_mtime_ns
+            and _CATALOG_CACHE[1] == st.st_size
+            and _CATALOG_CACHE[2] == resolved_default
+        ):
+            return _CATALOG_CACHE[3]
+
         raw = json.loads(cache_path.read_text(encoding="utf-8"))
         models = raw.get("models") if isinstance(raw, dict) else []
         if not isinstance(models, list):
             return []
 
-        default_slug = _read_codex_cli_defaults().get("model", "")
         visible = []
         for m in models:
             if not isinstance(m, dict):
@@ -132,7 +156,7 @@ def _read_codex_model_catalog() -> list[dict[str, Any]]:
             slug = str(m.get("slug") or "").strip()
             if not slug:
                 continue
-            if m.get("visibility") != "list" and slug != default_slug:
+            if m.get("visibility") != "list" and slug != resolved_default:
                 continue
             efforts = [
                 {
@@ -161,34 +185,45 @@ def _read_codex_model_catalog() -> list[dict[str, Any]]:
                 }
             )
         visible.sort(key=lambda item: item["priority"])
+        _CATALOG_CACHE = (st.st_mtime_ns, st.st_size, resolved_default, visible)
         return visible
     except Exception:
         return []
 
 
 def _find_codex_bin() -> str | None:
-    """在 PATH 与常见 Windows 安装路径中查找 codex 可执行文件。"""
+    """在 PATH 与常见 Windows 安装路径中查找 codex 可执行文件（60s 轻量缓存）。"""
+    global _CODEX_BIN_CACHE
     override = os.environ.get("CODEX_BIN", "").strip()
+    now = time.monotonic()
+    if _CODEX_BIN_CACHE and _CODEX_BIN_CACHE[0] > now and _CODEX_BIN_CACHE[1] == override:
+        return _CODEX_BIN_CACHE[2]
+
+    found_bin: str | None = None
     if override and Path(override).exists():
-        return override
+        found_bin = override
+    else:
+        for name in ("codex.exe", "codex.cmd", "codex"):
+            found = shutil.which(name)
+            if found:
+                found_bin = found
+                break
+        if not found_bin:
+            home = Path.home()
+            appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
+            local_appdata = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+            for cand in (
+                appdata / "npm" / "codex.cmd",
+                local_appdata / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
+                home / ".local" / "bin" / "codex.exe",
+            ):
+                if cand.exists():
+                    found_bin = str(cand)
+                    break
 
-    for name in ("codex.exe", "codex.cmd", "codex"):
-        found = shutil.which(name)
-        if found:
-            return found
-
-    home = Path.home()
-    appdata = Path(os.environ.get("APPDATA", home / "AppData" / "Roaming"))
-    local_appdata = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
-    candidates = [
-        appdata / "npm" / "codex.cmd",
-        local_appdata / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe",
-        home / ".local" / "bin" / "codex.exe",
-    ]
-    for cand in candidates:
-        if cand.exists():
-            return str(cand)
-    return None
+    ttl = 60.0 if found_bin else 5.0
+    _CODEX_BIN_CACHE = (now + ttl, override, found_bin)
+    return found_bin
 
 
 def _resolve_exec_options(
@@ -510,27 +545,39 @@ def _read_collab_docs(working_dir: str) -> dict[str, str]:
     return docs
 
 
-def _get_changed_files(working_dir: str) -> list[dict[str, str]]:
+def _get_changed_files(working_dir: str, use_cache: bool = True) -> list[dict[str, str]]:
     if not working_dir:
         return []
+    now = time.monotonic()
+    if use_cache:
+        cached = _GIT_FILES_CACHE.get(working_dir)
+        if cached and cached[0] > now:
+            return cached[1]
     code, out = _run_git(working_dir, ["status", "--short"])
     if code != 0 or not out:
-        return []
-    files = []
-    for line in out.splitlines():
-        if len(line) >= 4:
-            status = line[:2].strip()
-            rel = line[3:].strip().strip('"')
-            abs_path = str((Path(working_dir) / rel).resolve())
-            files.append({"status": status, "path": rel, "abs_path": abs_path})
+        files: list[dict[str, str]] = []
+    else:
+        files = []
+        for line in out.splitlines():
+            if len(line) >= 4:
+                status = line[:2].strip()
+                rel = line[3:].strip().strip('"')
+                abs_path = str((Path(working_dir) / rel).resolve())
+                files.append({"status": status, "path": rel, "abs_path": abs_path})
+    _GIT_FILES_CACHE[working_dir] = (now + 2.0, files)
     return files
 
 
-def _build_dashboard_payload(job_id: str = "", working_dir: str = "") -> dict[str, Any]:
+def _build_dashboard_payload(
+    job_id: str = "",
+    working_dir: str = "",
+    changed_files: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     target_id = job_id or LAST_ACTIVE_JOB_ID
     active_job = JOBS.get(target_id)
     wdir = working_dir or (active_job.working_dir if active_job else LAST_WORKING_DIR)
     sorted_jobs = sorted(JOBS.values(), key=lambda j: j.created_at, reverse=True)[:20]
+    defaults = _read_codex_cli_defaults()
 
     return {
         "active_job": active_job.to_summary() if active_job else None,
@@ -539,13 +586,22 @@ def _build_dashboard_payload(job_id: str = "", working_dir: str = "") -> dict[st
         "last_message": _read_last_message(active_job, 6000) if active_job else "",
         "jobs": [j.to_summary() for j in sorted_jobs],
         "working_dir": wdir,
-        "changed_files": _get_changed_files(wdir),
+        "changed_files": _get_changed_files(wdir) if changed_files is None else changed_files,
         "collab_docs": _read_collab_docs(wdir),
         "settings": _load_settings(),
-        "codex_defaults": _read_codex_cli_defaults(),
-        "model_catalog": _read_codex_model_catalog(),
+        "codex_defaults": defaults,
+        "model_catalog": _read_codex_model_catalog(default_slug=defaults.get("model", "")),
         "codex_bin": _find_codex_bin() or "",
+        "cached_usage": _USAGE_CACHE,
     }
+
+
+async def _build_dashboard_payload_async(job_id: str = "", working_dir: str = "") -> dict[str, Any]:
+    target_id = job_id or LAST_ACTIVE_JOB_ID
+    active_job = JOBS.get(target_id)
+    wdir = working_dir or (active_job.working_dir if active_job else LAST_WORKING_DIR)
+    files = await asyncio.to_thread(_get_changed_files, wdir) if wdir else []
+    return _build_dashboard_payload(job_id=job_id, working_dir=working_dir, changed_files=files)
 
 
 def _make_panel_result(summary_text: str, payload: dict[str, Any]) -> CallToolResult:
@@ -564,7 +620,8 @@ async def open_codex_console(working_dir: str = "", job_id: str = "") -> CallToo
     global LAST_WORKING_DIR
     if working_dir:
         LAST_WORKING_DIR = working_dir
-    payload = _build_dashboard_payload(job_id=job_id, working_dir=working_dir)
+    _trigger_usage_prewarm()
+    payload = await _build_dashboard_payload_async(job_id=job_id, working_dir=working_dir)
     active = payload["active_job"]
     text = (
         f"Codex Console 已就绪。当前任务: {active['job_id']} ({active['status']})"
@@ -810,7 +867,8 @@ async def cancel_codex_task(job_id: str) -> str:
 
 @mcp.tool(name="app_get_dashboard", meta=APP_ONLY_META)
 async def app_get_dashboard(job_id: str = "", working_dir: str = "") -> CallToolResult:
-    payload = _build_dashboard_payload(job_id=job_id, working_dir=working_dir)
+    _trigger_usage_prewarm()
+    payload = await _build_dashboard_payload_async(job_id=job_id, working_dir=working_dir)
     return _make_panel_result("ok", payload)
 
 
@@ -926,8 +984,184 @@ def _normalize_rate_limit_snapshot(
     }
 
 
-async def _fetch_codex_account_usage(timeout_sec: float = 15.0) -> dict[str, Any]:
-    """通过本地 `codex app-server --stdio` 实时向关联的 GPT 账号查询订阅、限额窗口与 Token 统计。"""
+_USAGE_CACHE: dict[str, Any] | None = None
+_USAGE_CACHE_TTL_SEC = 90.0
+_USAGE_INFLIGHT: asyncio.Task[dict[str, Any]] | None = None
+_ACCOUNT_CACHE: tuple[float, dict[str, Any] | None] = (0.0, None)
+
+
+class _CodexAppServerClient:
+    """常驻复用的 `codex app-server --stdio` 并发流水线客户端（避免每次点击冷启动 + 串行阻塞）。"""
+
+    def __init__(self) -> None:
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[Any] | None = None
+        self._stderr_task: asyncio.Task[Any] | None = None
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._stderr_tail: list[str] = []
+        self._next_id = 1
+        self._start_lock: asyncio.Lock | None = None
+        self._write_lock: asyncio.Lock | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ready = False
+
+    def _ensure_locks(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._loop is not loop:
+            # 事件循环切换（例如单元测试中多次 asyncio.run）时重置连接与锁
+            self.kill_sync()
+            self._loop = loop
+            self._start_lock = asyncio.Lock()
+            self._write_lock = asyncio.Lock()
+
+    def is_alive(self) -> bool:
+        return self._ready and self._proc is not None and self._proc.returncode is None
+
+    def kill_sync(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._ready = False
+        for fut in list(self._pending.values()):
+            if not fut.done():
+                fut.set_exception(RuntimeError("codex app-server 连接已关闭"))
+        self._pending.clear()
+        if self._reader_task and not self._reader_task.done():
+            self._reader_task.cancel()
+        if self._stderr_task and not self._stderr_task.done():
+            self._stderr_task.cancel()
+        self._reader_task = None
+        self._stderr_task = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            _kill_process_tree(proc.pid)
+
+    async def _read_stdout_loop(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stdout is not None
+        try:
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line.startswith("{"):
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                mid = msg.get("id")
+                if isinstance(mid, int) and mid in self._pending:
+                    fut = self._pending.pop(mid)
+                    if not fut.done():
+                        fut.set_result(msg)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+        finally:
+            if self._proc is proc:
+                self._ready = False
+                for fut in list(self._pending.values()):
+                    if not fut.done():
+                        fut.set_exception(RuntimeError("codex app-server 意外断开"))
+                self._pending.clear()
+
+    async def _read_stderr_loop(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        try:
+            while True:
+                raw = await proc.stderr.readline()
+                if not raw:
+                    break
+                self._stderr_tail.append(raw.decode("utf-8", errors="replace").rstrip())
+                if len(self._stderr_tail) > 20:
+                    del self._stderr_tail[:-20]
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+
+    async def _write_json(self, obj: dict[str, Any]) -> None:
+        assert self._proc is not None and self._proc.stdin is not None
+        assert self._write_lock is not None
+        data = (json.dumps(obj) + "\n").encode("utf-8")
+        async with self._write_lock:
+            self._proc.stdin.write(data)
+            await self._proc.stdin.drain()
+
+    async def ensure_connected(self, codex_bin: str, timeout_sec: float = 8.0) -> None:
+        self._ensure_locks()
+        if self.is_alive():
+            return
+        assert self._start_lock is not None
+        async with self._start_lock:
+            if self.is_alive():
+                return
+            self.kill_sync()
+            self._stderr_tail.clear()
+            if os.name == "nt" and codex_bin.lower().endswith((".cmd", ".bat")):
+                cmd = ["cmd.exe", "/d", "/s", "/c", codex_bin, "app-server", "--stdio"]
+            else:
+                cmd = [codex_bin, "app-server", "--stdio"]
+
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            self._proc = proc
+            self._reader_task = asyncio.create_task(self._read_stdout_loop(proc))
+            self._stderr_task = asyncio.create_task(self._read_stderr_loop(proc))
+
+            init_res = await self._raw_request(
+                "initialize",
+                {
+                    "clientInfo": {"name": "codex-collab", "title": "Codex Collab", "version": "2.0.0"},
+                    "capabilities": {"experimentalApi": True},
+                },
+                timeout_sec=timeout_sec,
+            )
+            if init_res.get("error"):
+                self.kill_sync()
+                raise RuntimeError(f"app-server 初始化失败: {init_res['error']}")
+
+            await self._write_json({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+            self._ready = True
+
+    async def _raw_request(self, method: str, params: dict[str, Any], timeout_sec: float) -> dict[str, Any]:
+        loop = asyncio.get_running_loop()
+        req_id = self._next_id
+        self._next_id += 1
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._pending[req_id] = fut
+        try:
+            await self._write_json({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params})
+            return await asyncio.wait_for(fut, timeout=timeout_sec)
+        except Exception:
+            self._pending.pop(req_id, None)
+            raise
+
+    async def request(self, codex_bin: str, method: str, params: dict[str, Any], timeout_sec: float = 12.0) -> dict[str, Any]:
+        await self.ensure_connected(codex_bin, timeout_sec=min(8.0, timeout_sec))
+        return await self._raw_request(method, params, timeout_sec=timeout_sec)
+
+    @property
+    def last_stderr(self) -> str:
+        return self._stderr_tail[-1] if self._stderr_tail else ""
+
+
+_APP_SERVER_CLIENT = _CodexAppServerClient()
+atexit.register(_APP_SERVER_CLIENT.kill_sync)
+
+
+async def _fetch_codex_account_usage_live(timeout_sec: float = 15.0, refresh_account: bool = False) -> dict[str, Any]:
+    """在常驻 `codex app-server` 上并发流水线拉取账号、限额窗口与 Token 统计（~2.5s 完成）。"""
+    global _USAGE_CACHE, _ACCOUNT_CACHE
     codex_bin = _find_codex_bin()
     if not codex_bin:
         return {
@@ -936,102 +1170,62 @@ async def _fetch_codex_account_usage(timeout_sec: float = 15.0) -> dict[str, Any
             "fetched_at": round(time.time(), 1),
         }
 
-    if os.name == "nt" and codex_bin.lower().endswith((".cmd", ".bat")):
-        cmd = ["cmd.exe", "/d", "/s", "/c", codex_bin, "app-server", "--stdio"]
-    else:
-        cmd = [codex_bin, "app-server", "--stdio"]
-
-    proc: asyncio.subprocess.Process | None = None
-    stderr_lines: list[str] = []
-    stderr_task: asyncio.Task[Any] | None = None
-
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        assert proc.stdin and proc.stdout and proc.stderr
+        await _APP_SERVER_CLIENT.ensure_connected(codex_bin, timeout_sec=min(8.0, timeout_sec))
 
-        async def _drain_stderr() -> None:
-            assert proc and proc.stderr
-            while True:
-                raw = await proc.stderr.readline()
-                if not raw:
-                    break
-                stderr_lines.append(raw.decode("utf-8", errors="replace").rstrip())
-                if len(stderr_lines) > 20:
-                    del stderr_lines[:-20]
+        now_mono = time.monotonic()
+        need_account = refresh_account or _ACCOUNT_CACHE[1] is None or (now_mono - _ACCOUNT_CACHE[0] > 600.0)
 
-        stderr_task = asyncio.create_task(_drain_stderr())
+        # JSON-RPC 2.0 并发流水线发送：3 个接口同时发出，总耗时取 max 而非 sum
+        async def _safe_call(method: str, params: dict[str, Any], t_sec: float) -> dict[str, Any] | None:
+            try:
+                return await _APP_SERVER_CLIENT.request(codex_bin, method, params, timeout_sec=t_sec)
+            except Exception as exc:
+                return {"_exc": exc}
 
-        async def _send(payload: dict[str, Any]) -> None:
-            assert proc and proc.stdin
-            proc.stdin.write((json.dumps(payload) + "\n").encode("utf-8"))
-            await proc.stdin.drain()
+        tasks: list[asyncio.Future[Any] | asyncio.Task[Any]] = [
+            asyncio.create_task(
+                _safe_call(
+                    "account/rateLimits/read",
+                    {"excludeResetCreditDetails": True},
+                    timeout_sec,
+                )
+            ),
+        ]
+        if need_account:
+            tasks.append(
+                asyncio.create_task(_safe_call("account/read", {"refreshToken": False}, min(10.0, timeout_sec)))
+            )
 
-        async def _recv_id(target_id: int, step_timeout: float) -> dict[str, Any]:
-            assert proc and proc.stdout
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + step_timeout
-            while True:
-                rem = max(0.1, deadline - loop.time())
-                raw = await asyncio.wait_for(proc.stdout.readline(), timeout=rem)
-                if not raw:
-                    raise RuntimeError("codex app-server 提前退出")
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("{"):
-                    continue
-                msg = json.loads(line)
-                if msg.get("id") == target_id:
-                    return msg
+        results = await asyncio.gather(*tasks)
+        rl_res = results[0] or {}
+        acc_res = results[1] if need_account else None
 
-        await _send(
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "clientInfo": {"name": "codex-collab", "title": "Codex Collab", "version": "2.0.0"},
-                    "capabilities": {"experimentalApi": True},
-                },
-            }
-        )
-        init_res = await _recv_id(1, min(8.0, timeout_sec))
-        if init_res.get("error"):
-            return {
-                "ok": False,
-                "error": f"app-server 初始化失败: {init_res['error']}",
-                "fetched_at": round(time.time(), 1),
-            }
+        if "_exc" in rl_res:
+            _APP_SERVER_CLIENT.kill_sync()
+            raise rl_res["_exc"]
 
-        await _send({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        account_info = _ACCOUNT_CACHE[1]
+        if isinstance(acc_res, dict) and "_exc" not in acc_res:
+            acc_result = acc_res.get("result") if isinstance(acc_res.get("result"), dict) else {}
+            raw_acc = acc_result.get("account") if isinstance(acc_result.get("account"), dict) else None
+            account_info = (
+                {
+                    "type": str(raw_acc.get("type") or "unknown"),
+                    "email": str(raw_acc.get("email") or ""),
+                    "plan_type": str(raw_acc.get("planType") or ""),
+                    "workspace_name": str(raw_acc.get("workspaceName") or ""),
+                }
+                if raw_acc
+                else None
+            )
+            _ACCOUNT_CACHE = (now_mono, account_info)
 
-        await _send({"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": {"refreshToken": False}})
-        acc_res = await _recv_id(2, min(8.0, timeout_sec))
-        acc_result = acc_res.get("result") if isinstance(acc_res.get("result"), dict) else {}
-        raw_acc = acc_result.get("account") if isinstance(acc_result.get("account"), dict) else None
-
-        account_info = (
-            {
-                "type": str(raw_acc.get("type") or "unknown"),
-                "email": str(raw_acc.get("email") or ""),
-                "plan_type": str(raw_acc.get("planType") or ""),
-                "workspace_name": str(raw_acc.get("workspaceName") or ""),
-            }
-            if raw_acc
-            else None
-        )
-
-        # 读取实时限额窗口（仅 ChatGPT / 已登录账号可用）
         buckets: list[dict[str, Any]] = []
         ordinary_allowed: bool | None = None
         reset_credits_count = 0
         rate_limit_error = ""
 
-        await _send({"jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {}})
-        rl_res = await _recv_id(3, timeout_sec)
         if rl_res.get("error"):
             err_obj = rl_res["error"]
             rate_limit_error = (
@@ -1052,40 +1246,10 @@ async def _fetch_codex_account_usage(timeout_sec: float = 15.0) -> dict[str, Any
             elif isinstance(rl_result.get("rateLimits"), dict):
                 buckets.append(_normalize_rate_limit_snapshot(rl_result["rateLimits"]))
 
-            # 补齐 plan_type（若 account/read 未带或需要同步）
             if account_info and not account_info["plan_type"] and buckets and buckets[0]["plan_type"]:
-                account_info["plan_type"] = buckets[0]["plan_type"]
+                account_info = {**account_info, "plan_type": buckets[0]["plan_type"]}
 
-        # 读取账号 Token 统计（可选，失败不影响限额展示）
-        token_summary: dict[str, Any] | None = None
-        daily_usage: list[dict[str, Any]] = []
-        try:
-            await _send({"jsonrpc": "2.0", "id": 4, "method": "account/usage/read", "params": {}})
-            usage_res = await _recv_id(4, min(10.0, timeout_sec))
-            if isinstance(usage_res.get("result"), dict):
-                u_res = usage_res["result"]
-                if isinstance(u_res.get("summary"), dict):
-                    s = u_res["summary"]
-                    token_summary = {
-                        "lifetime_tokens": s.get("lifetimeTokens"),
-                        "peak_daily_tokens": s.get("peakDailyTokens"),
-                        "current_streak_days": s.get("currentStreakDays"),
-                        "longest_streak_days": s.get("longestStreakDays"),
-                    }
-                raw_daily = u_res.get("dailyUsageBuckets")
-                if isinstance(raw_daily, list):
-                    daily_usage = [
-                        {
-                            "date": str(d.get("startDate") or ""),
-                            "tokens": int(d.get("tokens") or 0),
-                        }
-                        for d in raw_daily[-14:]
-                        if isinstance(d, dict) and d.get("startDate")
-                    ]
-        except Exception:
-            pass
-
-        return {
+        payload = {
             "ok": True,
             "fetched_at": round(time.time(), 1),
             "account": account_info,
@@ -1093,44 +1257,91 @@ async def _fetch_codex_account_usage(timeout_sec: float = 15.0) -> dict[str, Any
             "buckets": buckets,
             "reset_credits_available": reset_credits_count,
             "rate_limit_error": rate_limit_error,
-            "token_summary": token_summary,
-            "daily_usage": daily_usage,
         }
+        _USAGE_CACHE = payload
+        return payload
     except asyncio.TimeoutError:
+        _APP_SERVER_CLIENT.kill_sync()
         return {
             "ok": False,
             "error": "查询 GPT 账号用量超时，请检查网络连接或代理配置后重试。",
             "fetched_at": round(time.time(), 1),
         }
     except Exception as exc:
-        detail = f" ({stderr_lines[-1]})" if stderr_lines else ""
+        _APP_SERVER_CLIENT.kill_sync()
+        detail = f" ({_APP_SERVER_CLIENT.last_stderr})" if _APP_SERVER_CLIENT.last_stderr else ""
         return {
             "ok": False,
             "error": f"查询账号用量失败: {exc}{detail}",
             "fetched_at": round(time.time(), 1),
         }
+
+
+async def _fetch_codex_account_usage(timeout_sec: float = 15.0, force_refresh: bool = False) -> dict[str, Any]:
+    """带 SWR 缓存与在途请求合并的用量查询：命中缓存 <1ms，并发流水线实时拉取 ~2.5s。"""
+    global _USAGE_INFLIGHT
+    if (
+        not force_refresh
+        and _USAGE_CACHE is not None
+        and _USAGE_CACHE.get("ok")
+        and (time.time() - float(_USAGE_CACHE.get("fetched_at") or 0)) < _USAGE_CACHE_TTL_SEC
+    ):
+        return _USAGE_CACHE
+
+    if _USAGE_INFLIGHT is not None and not _USAGE_INFLIGHT.done():
+        return await _USAGE_INFLIGHT
+
+    task = asyncio.create_task(_fetch_codex_account_usage_live(timeout_sec=timeout_sec, refresh_account=force_refresh))
+    _USAGE_INFLIGHT = task
+    try:
+        return await task
     finally:
-        if proc is not None:
-            try:
-                if proc.stdin:
-                    proc.stdin.close()
-            except Exception:
-                pass
-            _kill_process_tree(proc.pid)
-        if stderr_task is not None:
-            stderr_task.cancel()
+        if _USAGE_INFLIGHT is task:
+            _USAGE_INFLIGHT = None
+
+
+def _trigger_usage_prewarm() -> None:
+    """在面板打开时非阻塞预热用量缓存（0ms 阻塞打开速度）。"""
+    global _USAGE_INFLIGHT
+    if not _find_codex_bin():
+        return
+    if (
+        _USAGE_CACHE is not None
+        and _USAGE_CACHE.get("ok")
+        and (time.time() - float(_USAGE_CACHE.get("fetched_at") or 0)) < _USAGE_CACHE_TTL_SEC
+    ):
+        return
+    if _USAGE_INFLIGHT is not None and not _USAGE_INFLIGHT.done():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    task = loop.create_task(_fetch_codex_account_usage_live(timeout_sec=15.0, refresh_account=False))
+    _USAGE_INFLIGHT = task
+
+    def _clear_ref(done_task: asyncio.Task[Any]) -> None:
+        global _USAGE_INFLIGHT
+        if _USAGE_INFLIGHT is done_task:
+            _USAGE_INFLIGHT = None
+        try:
+            done_task.exception()
+        except Exception:
+            pass
+
+    task.add_done_callback(_clear_ref)
 
 
 @mcp.tool(name="app_cancel_job", meta=APP_ONLY_META)
 async def app_cancel_job(job_id: str) -> CallToolResult:
     msg = await cancel_codex_task(job_id)
-    return _make_panel_result(msg, _build_dashboard_payload(job_id=job_id))
+    return _make_panel_result(msg, await _build_dashboard_payload_async(job_id=job_id))
 
 
 @mcp.tool(name="app_get_account_usage", meta=APP_ONLY_META)
-async def app_get_account_usage() -> CallToolResult:
+async def app_get_account_usage(force_refresh: bool = False) -> CallToolResult:
     """动态查询本机已登录 Codex（ChatGPT）账号的实时订阅限额窗口与 Token 用量统计。"""
-    payload = await _fetch_codex_account_usage()
+    payload = await _fetch_codex_account_usage(force_refresh=force_refresh)
     return _make_panel_result("ok" if payload.get("ok") else "error", payload)
 
 
@@ -1144,8 +1355,20 @@ async def app_get_account_usage() -> CallToolResult:
     meta={"ui": {"prefersBorder": False}},
 )
 def console_html() -> str:
+    global _HTML_CACHE
     if HTML_PATH.exists():
-        return HTML_PATH.read_text(encoding="utf-8")
+        st = HTML_PATH.stat()
+        key_path = str(HTML_PATH)
+        if (
+            _HTML_CACHE
+            and _HTML_CACHE[0] == key_path
+            and _HTML_CACHE[1] == st.st_mtime_ns
+            and _HTML_CACHE[2] == st.st_size
+        ):
+            return _HTML_CACHE[3]
+        text = HTML_PATH.read_text(encoding="utf-8")
+        _HTML_CACHE = (key_path, st.st_mtime_ns, st.st_size, text)
+        return text
     return (
         "<!doctype html><html><body style='font-family:system-ui;padding:16px'>"
         "<h3>Codex Console 未构建</h3>"

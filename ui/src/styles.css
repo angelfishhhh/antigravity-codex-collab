@@ -1730,58 +1730,6 @@ button.btn.danger-soft:hover:not(:disabled) {
   color: var(--text-secondary);
 }
 
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-.kpi-box {
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.kpi-label {
-  font-size: 10.5px;
-  color: var(--text-tertiary);
-}
-.kpi-val {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.spark-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.spark-bars {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 36px;
-  padding: 4px 6px 2px;
-  border-radius: 8px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-subtle);
-}
-.spark-bar {
-  flex: 1;
-  min-height: 3px;
-  border-radius: 2px 2px 0 0;
-  background: color-mix(in srgb, var(--accent) 72%, transparent);
-  transition: background var(--transition-fast);
-}
-.spark-bar:hover {
-  background: var(--accent);
-}
-
 /* ==================== Animations ==================== */
 @keyframes pulse {
   0%, 100% { opacity: 1; transform: scale(1); }

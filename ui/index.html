@@ -4,6 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Codex Console</title>
+    <style>
+      html,body{margin:0;padding:0;background:var(--color-background-primary,#111318);color:var(--color-text-primary,#eceff4);font-family:var(--font-sans,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif);font-size:12.5px}
+      .boot-shell{min-height:180px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:24px 16px;text-align:center}
+      .boot-spinner{width:22px;height:22px;border:2.5px solid var(--color-border-primary,#2b313d);border-top-color:var(--color-text-info,#60a5fa);border-radius:50%;animation:bootspin .75s linear infinite}
+      .boot-title{font-size:13px;font-weight:600}
+      .boot-sub{font-size:11.5px;color:var(--color-text-secondary,#9aa4b2)}
+      @keyframes bootspin{to{transform:rotate(360deg)}}
+    </style>
   </head>
   <body>
     <div id="app">

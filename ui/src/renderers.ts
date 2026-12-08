@@ -327,14 +327,6 @@ export function gitStatusClass(status: string): string {
   return 'st-u';
 }
 
-export function formatCompactTokens(n: number | null | undefined): string {
-  if (n === null || n === undefined || Number.isNaN(n)) return '—';
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(n);
-}
-
 export function formatPlanLabel(planType: string, accType?: string): string {
   if (accType === 'apiKey') return 'API Key';
   const map: Record<string, string> = {

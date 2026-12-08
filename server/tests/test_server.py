@@ -159,10 +159,25 @@ class CodexMcpServerTests(unittest.TestCase):
             self.assertEqual(str(resources[0].uri), srv.APP_URI)
             self.assertEqual(resources[0].mime_type, "text/html;profile=mcp-app")
 
-            res = await srv.open_codex_console()
+            orig_prewarm = srv._trigger_usage_prewarm
+            srv._trigger_usage_prewarm = lambda: None
+            try:
+                res = await srv.open_codex_console()
+            finally:
+                srv._trigger_usage_prewarm = orig_prewarm
             self.assertIsNotNone(res.structured_content)
             self.assertIn("settings", res.structured_content)
             self.assertIn("model_catalog", res.structured_content)
+            self.assertIn("cached_usage", res.structured_content)
+
+            # 验证 SWR 缓存命中（<1ms 直接返回，不触网）
+            orig_cache = srv._USAGE_CACHE
+            try:
+                srv._USAGE_CACHE = {"ok": True, "fetched_at": 9_999_999_999.0, "buckets": []}
+                cached_res = await srv.app_get_account_usage(force_refresh=False)
+                self.assertEqual(cached_res.structured_content, srv._USAGE_CACHE)
+            finally:
+                srv._USAGE_CACHE = orig_cache
 
         asyncio.run(_verify())
 

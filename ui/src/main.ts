@@ -10,7 +10,6 @@ import {
   EventKind,
   StreamEvent,
   esc,
-  formatCompactTokens,
   formatPlanLabel,
   formatResetTime,
   gitStatusClass,
@@ -67,6 +66,7 @@ interface DashboardState {
   codex_defaults: { model: string; reasoning_effort: string; speed_tier: string };
   model_catalog: ModelCatalogItem[];
   codex_bin: string;
+  cached_usage?: AccountUsageState | null;
 }
 
 interface UsageWindow {
@@ -104,13 +104,6 @@ interface AccountUsageState {
   buckets?: UsageBucket[];
   reset_credits_available?: number;
   rate_limit_error?: string;
-  token_summary?: {
-    lifetime_tokens: number | null;
-    peak_daily_tokens: number | null;
-    current_streak_days: number | null;
-    longest_streak_days: number | null;
-  } | null;
-  daily_usage?: Array<{ date: string; tokens: number }>;
 }
 
 const EFFORT_SHORT: Record<string, { label: string; desc: string }> = {
@@ -162,13 +155,23 @@ let copyTimer: number | null = null;
 let saveToastVisible = false;
 let saveToastTimer: number | null = null;
 let pollTimer: number | null = null;
+let bootFallbackTimer: number | null = null;
 let canSendMessage = false;
 let lastEventCount = 0;
+let appliedTheme = '';
 
 function applyTheme(theme?: string) {
-  if (!theme) return;
+  if (!theme || theme === appliedTheme) return;
+  appliedTheme = theme;
   applyDocumentTheme(theme as 'light' | 'dark');
   document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+}
+
+function hydrateCachedUsage(nextState: DashboardState) {
+  const cu = nextState.cached_usage;
+  if (cu && cu.ok && (!usageData || !usageData.ok || cu.fetched_at > usageData.fetched_at)) {
+    usageData = cu;
+  }
 }
 
 function toFileUri(absPath: string): string {
@@ -246,6 +249,7 @@ async function refreshDashboard(manual = false) {
     });
     if (res.structuredContent) {
       state = res.structuredContent as unknown as DashboardState;
+      hydrateCachedUsage(state);
       if (!selectedJobId && state.active_job) {
         selectedJobId = state.active_job.job_id;
       }
@@ -263,14 +267,14 @@ async function refreshDashboard(manual = false) {
   }
 }
 
-async function fetchAccountUsage() {
+async function fetchAccountUsage(forceRefresh = false) {
   if (usageLoading) return;
   usageLoading = true;
   render();
   try {
     const res = await app.callServerTool({
       name: 'app_get_account_usage',
-      arguments: {},
+      arguments: { force_refresh: forceRefresh },
     });
     if (res.structuredContent) {
       usageData = res.structuredContent as unknown as AccountUsageState;
@@ -509,47 +513,6 @@ function renderUsagePanel(): string {
       ? `<div class="row"><span class="chip accent">${icon('sparkles', 'icon-xs')} 含 ${usageData.reset_credits_available} 次官方免费额度重置机会</span></div>`
       : '';
 
-  const ts = usageData.token_summary;
-  const kpiBlock = ts
-    ? `
-      <div class="kpi-grid">
-        <div class="kpi-box">
-          <span class="kpi-label">累计 Token</span>
-          <span class="kpi-val">${esc(formatCompactTokens(ts.lifetime_tokens))}</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">单日峰值</span>
-          <span class="kpi-val">${esc(formatCompactTokens(ts.peak_daily_tokens))}</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">连续活跃</span>
-          <span class="kpi-val">${ts.current_streak_days ?? '—'} 天</span>
-        </div>
-      </div>
-    `
-    : '';
-
-  const daily = usageData.daily_usage || [];
-  let sparkBlock = '';
-  if (daily.length > 1) {
-    const maxTok = Math.max(1, ...daily.map((d) => d.tokens));
-    const bars = daily
-      .map((d) => {
-        const h = Math.max(8, Math.round((d.tokens / maxTok) * 100));
-        return `<div class="spark-bar" style="height:${h}%" title="${esc(d.date)} · ${esc(formatCompactTokens(d.tokens))} tokens"></div>`;
-      })
-      .join('');
-    sparkBlock = `
-      <div class="spark-wrap">
-        <div class="row space-between">
-          <span class="muted">近 ${daily.length} 天 Token 趋势</span>
-          <span class="muted mono">${esc(daily[0].date.slice(5))} → ${esc(daily[daily.length - 1].date.slice(5))}</span>
-        </div>
-        <div class="spark-bars">${bars}</div>
-      </div>
-    `;
-  }
-
   return `
     <section class="usage-card">
       <div class="usage-acc-row">
@@ -568,8 +531,6 @@ function renderUsagePanel(): string {
       </div>
       ${quotaBody}
       ${resetCreditsBanner}
-      ${kpiBlock}
-      ${sparkBlock}
     </section>
   `;
 }
@@ -1142,12 +1103,17 @@ function render() {
   document.getElementById('btn-usage')?.addEventListener('click', () => {
     usageOpen = !usageOpen;
     if (usageOpen) {
-      void fetchAccountUsage();
+      const ageSec = usageData?.ok ? Date.now() / 1000 - usageData.fetched_at : Infinity;
+      if (usageData?.ok && ageSec < 90) {
+        render();
+      } else {
+        void fetchAccountUsage(false);
+      }
     } else {
       render();
     }
   });
-  document.getElementById('btn-refresh-usage')?.addEventListener('click', () => void fetchAccountUsage());
+  document.getElementById('btn-refresh-usage')?.addEventListener('click', () => void fetchAccountUsage(true));
   document.getElementById('btn-close-usage')?.addEventListener('click', () => {
     usageOpen = false;
     render();
@@ -1291,8 +1257,13 @@ app.ontoolinput = () => {
 };
 
 app.ontoolresult = (result) => {
+  if (bootFallbackTimer !== null) {
+    window.clearTimeout(bootFallbackTimer);
+    bootFallbackTimer = null;
+  }
   if (result.structuredContent) {
     state = result.structuredContent as unknown as DashboardState;
+    hydrateCachedUsage(state);
     if (state.active_job) selectedJobId = state.active_job.job_id;
     render();
     schedulePolling();
@@ -1310,8 +1281,14 @@ async function boot() {
   if (ctx?.theme) applyTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   canSendMessage = Boolean(app.getHostCapabilities()?.message);
+  // 短暂让位 80ms 给宿主即将送达的 ontoolresult，避免打开面板时重复发起 app_get_dashboard
   if (!state) {
-    await refreshDashboard(false);
+    bootFallbackTimer = window.setTimeout(() => {
+      bootFallbackTimer = null;
+      if (!state) {
+        void refreshDashboard(false);
+      }
+    }, 80);
   }
 }
 
