@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "codex-executor": {
+      "command": "__PYTHON_EXECUTABLE__",
+      "args": [
+        "${PLUGIN_ROOT}/server/codex_mcp_server.py",
+        "--data-dir",
+        "${PLUGIN_DATA}"
+      ],
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "CODEX_COLLAB_APP_HTML": "${PLUGIN_ROOT}/ui/dist/index.html"
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Codex Console</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 12px;
+        background: var(--color-background-primary, #121212);
+        color: var(--color-text-primary, #e6e6e6);
+        font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .header { justify-content: space-between; padding-bottom: 10px; border-bottom: 1px solid var(--color-border-primary, #2c2c2c); }
+      .badge { padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 11px; }
+      .badge.running { background: var(--color-background-info, #1e3a5f); color: var(--color-text-info, #7cc4fa); }
+      .badge.succeeded { background: var(--color-background-success, #163b26); color: var(--color-text-success, #6ee7b7); }
+      .badge.failed, .badge.timeout, .badge.cancelled { background: var(--color-background-danger, #4a1c1c); color: var(--color-text-danger, #fca5a5); }
+      .warn-banner {
+        margin-top: 10px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--color-background-warning, #3b2f10);
+        color: var(--color-text-warning, #fcd34d);
+        border: 1px solid var(--color-border-warning, #785c17);
+        font-size: 12px;
+      }
+      .tabs { margin: 10px 0; border-bottom: 1px solid var(--color-border-primary, #2c2c2c); }
+      .tab {
+        background: transparent; color: var(--color-text-secondary, #a0a0a0);
+        border: none; border-bottom: 2px solid transparent; padding: 6px 10px; cursor: pointer;
+      }
+      .tab.active { color: var(--color-text-primary, #fff); border-bottom-color: var(--color-border-info, #3b82f6); font-weight: 600; }
+      .card {
+        background: var(--color-background-secondary, #1b1b1b);
+        border: 1px solid var(--color-border-primary, #2c2c2c);
+        border-radius: 8px; padding: 10px; margin-bottom: 10px;
+      }
+      pre {
+        margin: 0; white-space: pre-wrap; word-break: break-word;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
+        max-height: 360px; overflow: auto;
+      }
+      .file-item {
+        display: flex; justify-content: space-between; padding: 5px 8px; border-radius: 6px;
+        cursor: pointer;
+      }
+      .file-item:hover { background: var(--color-background-tertiary, #262626); }
+      button.btn {
+        background: var(--color-background-tertiary, #2a2a2a);
+        color: var(--color-text-primary, #eee);
+        border: 1px solid var(--color-border-primary, #3c3c3c);
+        border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 12px;
+      }
+      button.btn.primary { background: var(--color-background-info, #2563eb); color: #fff; border-color: transparent; }
+      button.btn.danger { background: var(--color-background-danger, #b91c1c); color: #fff; border-color: transparent; }
+      select, input[type="text"], textarea {
+        background: var(--color-background-secondary, #1b1b1b);
+        color: var(--color-text-primary, #eee);
+        border: 1px solid var(--color-border-primary, #3c3c3c);
+        border-radius: 6px; padding: 5px 8px; font-family: inherit; font-size: 12px;
+      }
+      .ctrl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+      .field { display: flex; flex-direction: column; gap: 3px; }
+      .field label { font-size: 11px; color: var(--color-text-secondary, #999); }
+      .preset-btn { padding: 3px 8px; font-size: 11px; border-radius: 999px; }
+      textarea { width: 100%; min-height: 54px; resize: vertical; margin-bottom: 8px; }
+      .muted { color: var(--color-text-secondary, #999); font-size: 12px; }
+      code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <div id="app">正在连接 Codex Console...</div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

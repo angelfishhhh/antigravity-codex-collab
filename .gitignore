@@ -1,0 +1,24 @@
+# Machine-local generated MCP config (contains user-specific Python path)
+mcp_config.json
+
+# Python
+server/.venv/
+**/__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node / Vite
+ui/node_modules/
+ui/dist/
+*.log
+
+# Runtime data & local collab artifacts
+.data/
+.collab/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
